@@ -173,6 +173,7 @@
           </div>
         </section>
                 <div id="profile-settings" class="settings-layout" aria-label="本机偏好">
+          <div class="settings-rail">
           <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
             <button type="button" class="settings-nav-item" data-settings-pane="servers" aria-current="page">服务器</button>
             <button type="button" class="settings-nav-item" data-settings-pane="appearance">显示与语言</button>
@@ -183,6 +184,7 @@
             <button type="button" class="settings-nav-item" data-settings-pane="migrate">配置迁移</button>
             <button type="button" class="settings-nav-item" data-settings-pane="diagnostics">诊断与日志</button>
           </nav>
+          </div>
           <div class="settings-panes">
             <section id="settings-pane-appearance" class="settings-pane" data-settings-pane="appearance" hidden aria-labelledby="settings-appearance-title">
               <header class="settings-pane-head">
@@ -604,6 +606,7 @@
             <label><span>服务器 ID（仅本机）</span><input data-field="id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" placeholder="lab-4090"><small>用于保存配置和凭据引用，通常不需要修改。</small></label>
             <label><span>端口</span><input data-field="port" type="number" min="1" max="65535" value="22"><small>直连主机始终使用；OpenSSH 别名仅在下方勾选后覆盖。</small></label>
             <label class="check-label"><input data-field="port_override" type="checkbox"><span>覆盖 OpenSSH 配置中的端口</span></label>
+            <label><span>SSH 连接超时（秒）</span><input data-field="connect_timeout_seconds" type="number" min="3" max="60" step="1" required value="10"><small>范围 3–60 秒。使用中转时可适当延长，此值会覆盖 OpenSSH 的超时设置。</small></label>
             <label><span>用户名</span><input data-field="username" placeholder="alice"></label>
             <label><span>私钥路径（可选）</span><input data-field="identity_file" placeholder="选择或粘贴私钥路径"></label>
             <label><span>OpenSSH 配置文件（可选）</span><input data-field="ssh_config_file" placeholder="~/.ssh/config"><small>导入时自动填写。文件移动或切换为直连后，可在这里修改或清除。</small></label>

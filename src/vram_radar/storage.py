@@ -236,7 +236,7 @@ class NotificationStateStore:
             if self.path.stat().st_size > self.MAX_BYTES:
                 return {}
             raw = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             return {}
         if not isinstance(raw, dict) or raw.get("schema_version") != 1:
             return {}
@@ -296,11 +296,12 @@ class SnapshotCache:
 
     def load(self, server_id: str, *, connection_fingerprint: str) -> dict[str, Any] | None:
         path = self.path_for(server_id)
-        if not path.exists():
-            return None
         try:
+            # Allow expansion of the bounded connector output into pretty JSON.
+            if path.stat().st_size > 64 * 1024 * 1024:
+                return None
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
             return None
         if (
             not isinstance(raw, dict)
@@ -309,6 +310,7 @@ class SnapshotCache:
             or raw.get("connection_fingerprint") != connection_fingerprint
             or not isinstance(raw.get("last_success_at"), str)
             or not isinstance(raw.get("payload"), dict)
+            or raw["payload"].get("server_id", server_id) != server_id
         ):
             return None
         return raw

@@ -198,6 +198,22 @@
       pending_alias_choices: [importedChoice],
     });
     const importedProfile = collectProfile();
+    const advancedEditor = ui.editorList.querySelector('.server-editor');
+    advancedEditor.open = true;
+    advancedEditor.querySelector('.server-editor-more').open = true;
+    const timeoutInput = advancedEditor.querySelector('[data-field="connect_timeout_seconds"]');
+    timeoutInput.scrollIntoView({block: 'center', behavior: 'instant'});
+    await wait(70);
+    const navRect = ui.settingsNav.querySelector('[aria-current="page"]').getBoundingClientRect();
+    const contentRect = ui.dialog.querySelector('.dialog-content').getBoundingClientRect();
+    assertions.connection_timeout_and_settings_nav_stay_visible =
+      timeoutInput.getBoundingClientRect().height > 0 && navRect.height > 0 &&
+      navRect.top >= contentRect.top - 1 && navRect.bottom <= contentRect.bottom + 1;
+    timeoutInput.value = '60';
+    timeoutInput.dispatchEvent(new Event('input', {bubbles: true}));
+    assertions.connection_timeout_survives_editor_save =
+      collectProfile().servers.some(server => server.id === advancedEditor.querySelector('[data-field="id"]').value &&
+        server.connect_timeout_seconds === 60);
     assertions.multi_source_import_preserves_choice_before_save =
       !importedProfile.auto_sync_servers
       && importedProfile.pending_alias_choices.some(choice => choice.id === importedChoice.id)
@@ -309,14 +325,20 @@
         return {ok: true, profile: {...currentProfile, navigator_width: width, navigator_height: height,
           profile_revision: (Number(currentProfile.profile_revision) || 0)+1}};
       }};
-      beginNavigatorResize({target: grip, pointerId: 77, button: 0, clientX: 500, clientY: 400, preventDefault() {}});
+      const startResize = pointerId => {
+        let stopped = false;
+        beginNavigatorResize({target: grip, pointerId, button: 0, clientX: 500, clientY: 400,
+          preventDefault() {}, stopPropagation() { stopped = true; }});
+        return stopped;
+      };
+      assertions.navigator_resize_stops_bubbling = startResize(77);
       moveNavigatorResize({pointerId: 77, clientX: 430, clientY: 465, preventDefault() {}});
       await finishNavigatorResize({pointerId: 77});
       assertions.navigator_edges_resize_and_save = savedSize?.[0] >= 190 && savedSize?.[1] >= 240
         && ui.serverNavigator.classList.contains('has-custom-size')
         && getComputedStyle(grip).cursor === 'nesw-resize';
       const beforeCancel = ui.serverNavigator.style.getPropertyValue('--navigator-height');
-      beginNavigatorResize({target: grip, pointerId: 78, button: 0, clientX: 500, clientY: 400, preventDefault() {}});
+      startResize(78);
       moveNavigatorResize({pointerId: 78, clientX: 380, clientY: 580, preventDefault() {}});
       await finishNavigatorResize({pointerId: 78}, true);
       assertions.navigator_resize_cancel_restores_saved_dimensions = ui.serverNavigator.style.getPropertyValue('--navigator-height') === beforeCancel;

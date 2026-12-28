@@ -39,10 +39,10 @@ def build_list_command(server: ServerProfile) -> list[str]:
     ]
 
 
-def parse_jobs(payload: Any) -> list[dict[str, Any]]:
+def parse_jobs(payload: Any, *, page_size: int = PAGE_SIZE) -> list[dict[str, Any]]:
     # SCO's observed JSON output is an array. Refuse schema drift instead of
     # treating an API error object or unknown envelope as an empty queue.
-    if not isinstance(payload, list) or len(payload) > PAGE_SIZE:
+    if not isinstance(payload, list) or len(payload) > page_size:
         raise ConnectorFailure("acp_parse_failed", "云任务列表格式不受支持", retryable=False)
     jobs: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -135,14 +135,14 @@ def query_sensecore_acp(server: ServerProfile) -> dict[str, Any]:
             )
         raise ConnectorFailure("acp_query_failed", "云任务列表查询失败，请检查 sco 配置与平台设置", retryable=True)
 
+    page_size = transport.page_size if transport is not None else PAGE_SIZE
     try:
-        jobs = parse_jobs(json.loads(bytes(result.stdout).decode("utf-8-sig")))
-    except (ValueError, UnicodeError) as exc:
+        jobs = parse_jobs(json.loads(bytes(result.stdout).decode("utf-8-sig")), page_size=page_size)
+    except (ValueError, RecursionError) as exc:
         raise ConnectorFailure("acp_parse_failed", "sco 未返回有效的任务列表", retryable=False) from exc
     counts: dict[str, int] = {}
     for job in jobs:
         counts[job["state"]] = counts.get(job["state"], 0) + 1
-    page_size = transport.page_size if transport is not None else PAGE_SIZE
     # One bounded page only: a full page means more workspace jobs may exist.
     list_complete = len(jobs) < page_size
     return {

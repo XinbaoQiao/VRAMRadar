@@ -32,6 +32,23 @@ class ACPTests(unittest.TestCase):
             raw = p.to_dict(); raw[key] = "--bad=flag"
             with self.assertRaises(ConfigError): ServerProfile.from_dict(raw)
 
+    @patch("vram_radar.acp_transport.current_transport")
+    @patch("vram_radar.acp._run_bounded_process")
+    def test_protected_page_limit_matches_requested_size(self, run, current):
+        for size in (10, 60, 100):
+            current.return_value.page_size = size
+            for count in (size - 1, size, size + 1):
+                rows = [{"name": f"job-{i}"} for i in range(count)]
+                run.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(rows).encode(),
+                                                   stderr=b"", stdout_truncated=False)
+                if count > size:
+                    with self.assertRaises(ConnectorFailure):
+                        query_sensecore_acp(profile())
+                else:
+                    result = query_sensecore_acp(profile())
+                    self.assertEqual(len(result["jobs"]), count)
+                    self.assertEqual(result["platform"]["list_complete"], count < size)
+
     def test_command_is_fixed_bounded_list(self):
         argv = build_list_command(profile())
         self.assertEqual(argv[3:6], ["acp", "jobs", "list"])

@@ -870,6 +870,11 @@ class DashboardService:
                     previous.retry_at = None
                 retained[server.id] = previous
             self.states = retained
+            self._failure_log_at = {
+                key: stamp for key, stamp in self._failure_log_at.items()
+                if key[0] in retained and retained[key[0]] is previous_states.get(key[0])
+                and retained[key[0]].server.enabled
+            }
             active_fingerprints = {
                 server_id: connection_fingerprint(runtime.server)
                 for server_id, runtime in retained.items()
@@ -903,6 +908,11 @@ class DashboardService:
             prepared_payload["processes"] = deepcopy(prepared_payload["processes"])
         with self.lock:
             runtime = self.states[server_id]
+            if runtime.failure_count:
+                # A new outage after recovery must not be hidden by the old cooldown.
+                for key in tuple(self._failure_log_at):
+                    if key[0] == server_id:
+                        del self._failure_log_at[key]
             runtime.process_timing.update(prepared_payload, self.clock(), max(60, self.profile.refresh_seconds * 3))
             payload_changed = runtime.payload != prepared_payload
             connection_recovered = (

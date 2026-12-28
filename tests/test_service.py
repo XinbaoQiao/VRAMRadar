@@ -1885,6 +1885,22 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(server["node_count"], 40)
         self.assertNotIn("nodes", server)
 
+    def test_recovered_outage_is_logged_again_and_removed_servers_are_forgotten(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = SnapshotCache(storage_paths(Path(temporary)), "lab")
+            service = DashboardService(profile(), cache, logger=Mock())
+            failure = ConnectorFailure("ssh_timeout", "timeout", retryable=True)
+            service._record_failure("online", failure)
+            service._record_failure("online", failure)
+            self.assertEqual(service.logger.warning.call_count, 1)
+            service._record_success("online", payload("online"))
+            service._record_failure("online", failure)
+            self.assertEqual(service.logger.warning.call_count, 2)
+            raw = profile().to_dict()
+            raw["servers"] = raw["servers"][1:]
+            service.replace_profile(Profile.from_dict(raw), cache)
+            self.assertFalse(service._failure_log_at)
+
     def test_one_server_failure_does_not_hide_online_server(self):
         with tempfile.TemporaryDirectory() as temporary:
             cache = SnapshotCache(storage_paths(Path(temporary)), "lab")

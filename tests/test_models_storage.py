@@ -426,6 +426,15 @@ class ModelStorageTests(unittest.TestCase):
             path.write_text('{"schema_version":1,"server_id":"other","last_success_at":"x","payload":{}}', encoding="utf-8")
             self.assertIsNone(cache.load("gpu-1", connection_fingerprint="endpoint-a"))
 
+    def test_mismatched_nested_server_and_pathological_json_are_cache_misses(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cache = SnapshotCache(storage_paths(Path(temporary)), "lab")
+            path = cache.save("gpu-1", "now", {"server_id": "gpu-2"}, connection_fingerprint="a")
+            self.assertIsNone(cache.load("gpu-1", connection_fingerprint="a"))
+            for content in ("[" * 5000 + "]" * 5000, "1" * 5000):
+                path.write_text(content, encoding="utf8")
+                self.assertIsNone(cache.load("gpu-1", connection_fingerprint="a"))
+
     def test_cache_round_trip_preserves_detailed_task_name(self):
         with tempfile.TemporaryDirectory() as temporary:
             cache = SnapshotCache(storage_paths(Path(temporary)), "lab")

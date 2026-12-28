@@ -205,7 +205,7 @@ class WebUiContractTests(unittest.TestCase):
             self.javascript.index("function navigateToServer"):
             self.javascript.index("function navigateRelativeServer")
         ]
-        self.assertIn("serverNavigationCardsById.get(serverId)", navigate)
+        self.assertIn("serverCardById(serverId)", navigate)
         self.assertIn("serverCardOutsideViewport(serverId)", navigate)
         self.assertIn("scrollServerIntoVisualCenter(serverId)", navigate)
         self.assertIn("finishSidebarJump", navigate)
@@ -215,7 +215,14 @@ class WebUiContractTests(unittest.TestCase):
         # the pre-click anchor (often the bottom H100 card).
         self.assertIn("sidebarJumpServerId = serverId", navigate)
         self.assertIn("sidebarJumpUntil", navigate)
+        self.assertIn("sidebarJumpGeneration", navigate)
+        self.assertIn("jumpGeneration !== sidebarJumpGeneration", navigate)
         self.assertIn("lastStuckServerId = ''", navigate)
+        self.assertIn("serverCardById(serverId)", navigate)
+        # finishSidebarJump must NOT abort on viewportScrollGeneration — refresh()
+        # bumps that while leaving revision unchanged, which cancelled centering
+        # and left the viewport on the pre-click bottom/H100 card.
+        self.assertNotIn("generation !== viewportScrollGeneration", navigate)
         reconcile = self.javascript[
             self.javascript.index("function reconcileServerCards(entries)"):
             self.javascript.index("function snapshotRevision")
@@ -223,6 +230,32 @@ class WebUiContractTests(unittest.TestCase):
         self.assertIn("jumpTarget", reconcile)
         self.assertIn("jumpTarget ? viewportScrollGeneration : bumpViewportScrollGeneration()", reconcile)
         self.assertIn("scrollServerIntoVisualCenter(liveJump)", reconcile)
+        self.assertIn("anchorId !== activeServerId", reconcile)
+        refresh = self.javascript[
+            self.javascript.index("async function refresh(force = false, serverId = null)"):
+            self.javascript.index("async function refresh(force = false, serverId = null)") + 1800
+        ]
+        self.assertIn("if (!isSidebarJumpActive()) bumpViewportScrollGeneration()", refresh)
+        self.assertIn("if (isSidebarJumpActive())", refresh)
+        self.assertIn("scrollServerIntoVisualCenter(sidebarJumpServerId)", refresh)
+        bump = self.javascript[
+            self.javascript.index("function bumpViewportScrollGeneration"):
+            self.javascript.index("function beginExpandFollowScroll")
+        ]
+        self.assertIn("clearSidebarJump", bump)
+        self.assertIn(".server-navigator", bump)
+        force = self.javascript[
+            self.javascript.index("function forceScrollExpandedClusterToTop"):
+            self.javascript.index("function forceScrollExpandedClusterToTop") + 280
+        ]
+        self.assertIn("if (isSidebarJumpActive()) return", force)
+        sync = self.javascript[
+            self.javascript.index("function syncActiveServerFromScroll"):
+            self.javascript.index("function scheduleServerNavigationSync")
+        ]
+        self.assertIn("if (isSidebarJumpActive())", sync)
+        self.assertIn("break;", sync)
+        self.assertIn("serverNavSpyIntersecting.has(id)", sync)
         # Entry fallback so clicks on the rail row still resolve a server id.
         self.assertIn("serverNavigatorEntry?.dataset?.serverId", self.javascript)
 
@@ -260,7 +293,8 @@ class WebUiContractTests(unittest.TestCase):
             self.javascript.index("function serverScrollProbe")
         ])
         self.assertIn("cardPrimaryGpuBand(card)", center)
-        self.assertIn("window.scrollBy", center)
+        self.assertIn("window.scrollTo", center)
+        self.assertIn("focusDocY", center)
         # GPU-first path centers first, then nudges only if band is fully off-screen.
         keeping = self.javascript[
             self.javascript.index("function scrollServerKeepingGpuVisible"):
@@ -1201,8 +1235,8 @@ class WebUiContractTests(unittest.TestCase):
         navigate = self.javascript[
             self.javascript.index("function navigateToServer"):self.javascript.index("function navigateRelativeServer")
         ]
-        self.assertIn("pauseServerNavigationSync(1200)", navigate)
-        self.assertIn("pauseServerNavigationSync(900)", navigate)
+        self.assertIn("pauseServerNavigationSync(1600)", navigate)
+        self.assertIn("pauseServerNavigationSync(2800)", navigate)
         self.assertIn("focusLine + 48", navigate)
         set_active = self.javascript[
             self.javascript.index("function setActiveServer"):self.javascript.index("function visibleServerNavigatorIds")
@@ -1778,7 +1812,9 @@ class WebUiContractTests(unittest.TestCase):
     def test_directory_and_snapshot_repaints_are_incremental_and_bounded(self):
         for contract in (
             "const MAX_DIRECTORY_ROOTS_PER_SERVER = 32",
+            "const MAX_OPEN_PROCESS_COMMANDS = 64",
             "const uiRenderMetrics = Object.seal",
+            "function pruneServerScopedUiState(servers)",
             "function repaintDirectory(serverId)",
             "function reconcileServerCards(entries)",
             "function serverCardRenderSignature(server, index)",
@@ -1799,8 +1835,20 @@ class WebUiContractTests(unittest.TestCase):
             self.javascript.index("function render(snapshot)"):
             self.javascript.index("function showToast")
         ]
+        self.assertIn("pruneServerScopedUiState(snapshot.servers)", renderer)
+        self.assertIn("cardsMutated = Boolean(reconcileServerCards(entries))", renderer)
+        self.assertIn("if (cardsMutated)", renderer)
         self.assertIn("reconcileServerCards(entries)", renderer)
         self.assertNotIn("ui.list.innerHTML", renderer)
+        reconcile = self.javascript[
+            self.javascript.index("function reconcileServerCards(entries)"):
+            self.javascript.index("function snapshotRevision(snapshot)")
+        ]
+        self.assertIn("return mutated;", reconcile)
+        self.assertIn(
+            ".cluster-module[open]:not([data-bulk-disclosure]) > :not(summary)",
+            self.styles,
+        )
         directory_entries = self.javascript[
             self.javascript.index("function renderDirectoryEntries"):
             self.javascript.index("function renderDirectoryRootBar")

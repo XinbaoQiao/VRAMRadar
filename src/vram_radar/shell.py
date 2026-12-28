@@ -127,6 +127,7 @@ from .tray import (
     WindowsTrayController,
     configure_windows_native_chrome,
     configure_windows_webview_zoom,
+    hide_window,
     refresh_windows_taskbar,
     native_window_is_normal,
     restore_window,
@@ -997,7 +998,7 @@ class WindowShutdownCoordinator:
         return self.run_window_operation(operation)
 
     def hide(self) -> bool:
-        return self.run_window_operation(self.window.hide)
+        return self.run_window_operation(lambda: hide_window(self.window))
 
     def frontend_is_ready(self) -> bool:
         """Serialize WebView readiness probes with restore/hide/destroy."""

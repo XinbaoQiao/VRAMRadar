@@ -987,8 +987,14 @@ input, select { width: 100%; min-height: 38px; border: 1px solid var(--border); 
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
-  overflow: hidden;
+  overflow: clip;
 }
+.settings-rail {
+  min-width: 0;
+  background: var(--surface-2);
+  border-right: 1px solid var(--border);
+}
+.settings-layout--flat .settings-rail { display: none; }
 .settings-layout--flat {
   display: block;
   border: 0;
@@ -1014,10 +1020,14 @@ input, select { width: 100%; min-height: 38px; border: 1px solid var(--border); 
   flex-direction: column;
   gap: 2px;
   padding: 12px 8px;
-  border-right: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  max-height: max(120px, calc(100vh - 210px));
+  overflow-y: auto;
   background: var(--surface-2);
 }
 .settings-nav-note { display: none; }
+.settings-nav > button { flex-shrink: 0; }
 .settings-nav-item {
   appearance: none;
   display: block;
@@ -1637,7 +1647,16 @@ details[open] > summary > .summary-action .when-open { display: inline; }
 .server-primary-fields input, .server-primary-fields select { height: 38px; }
 .primary-help { grid-column: 1 / -1; margin-top: -2px; padding-left: 0; }
 .connection-test-result { display: grid; gap: 7px; margin-top: 10px; padding: 10px 11px; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm); font-size: var(--font-small); }
-.connection-test-result > strong { color: var(--text); }
+.server-editor[data-connection-test="passed"] { --test-accent: var(--green-text); }
+.server-editor[data-connection-test="failed"] { --test-accent: var(--red-text); }
+.server-editor[data-connection-test] .connection-test-result {
+  border-inline-start: 3px solid var(--test-accent, var(--cyan));
+  background: color-mix(in srgb, var(--test-accent, var(--cyan)) 5%, var(--surface));
+}
+.connection-test-result > strong { color: var(--test-accent, var(--text)); }
+.connection-test-result li + li { border-top: 1px solid var(--border); padding-top: 5px; }
+.server-editor-more input[type="number"] { font-variant-numeric: tabular-nums; }
+.server-editor-more input:user-invalid { border-color: var(--red); }
 .connection-test-result ol { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; }
 .connection-test-result li { display: grid; grid-template-columns: minmax(100px, .3fr) minmax(0, 1fr); gap: 8px; }
 .connection-test-result li.passed span { color: var(--green-text); }
@@ -1694,7 +1713,8 @@ details[open] > summary > .summary-action .when-open { display: inline; }
 .server-quick-actions .active { color: var(--cyan-text); }
 dialog[open], .notification-center:not([hidden]) { animation: surface-enter .24s var(--motion-ease); }
 #dashboard-content { animation: surface-enter .32s ease-out; }
-.cluster-module[open] > :not(summary) { animation: detail-enter .22s var(--motion-ease); }
+.cluster-module[open]:not([data-bulk-disclosure]) > :not(summary) { animation: detail-enter .22s var(--motion-ease); }
+.cluster-module[data-bulk-disclosure][open] > :not(summary) { animation: none; }
 @keyframes surface-enter { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes detail-enter { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: translateY(0); } }
 @media (max-width: 1100px) and (min-width: 721px) {
@@ -1868,10 +1888,14 @@ dialog[open], .notification-center:not([hidden]) { animation: surface-enter .24s
   .button:not(:disabled):not(.is-busy):hover { transform: translateY(-1px); }
   .button:not(:disabled):not(.is-busy):active { transform: translateY(1px) scale(.985); }
 }
-.settings-group[open] > .settings-group-body,
-.task-group[open] > .task-owner-content,
-.match-panel[open] > .match-body,
-.matcher-more[open] > .matcher-more-body { animation: content-reveal .22s var(--motion-ease); }
+.settings-group[open]:not([data-bulk-disclosure]) > .settings-group-body,
+.task-group[open]:not([data-bulk-disclosure]) > .task-owner-content,
+.match-panel[open]:not([data-bulk-disclosure]) > .match-body,
+.matcher-more[open]:not([data-bulk-disclosure]) > .matcher-more-body { animation: content-reveal .22s var(--motion-ease); }
+.settings-group[data-bulk-disclosure][open] > .settings-group-body,
+.task-group[data-bulk-disclosure][open] > .task-owner-content,
+.match-panel[data-bulk-disclosure][open] > .match-body,
+.matcher-more[data-bulk-disclosure][open] > .matcher-more-body { animation: none; }
 .toast:not([hidden]) { animation: surface-enter .24s var(--motion-ease); }
 @keyframes content-reveal { from { opacity: 0; } to { opacity: 1; } }
 

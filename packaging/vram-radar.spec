@@ -83,8 +83,14 @@ a = Analysis(
     pathex=[str(source_root)],
     binaries=[],
     datas=[
-        (str(package_root / "web"), "vram_radar/web"),
-        (str(package_root / "assets"), "vram_radar/assets"),
+        # Package only the runtime files. Local backups can coexist with sources.
+        *[(str(package_root / item), "vram_radar/" + Path(item).parent.as_posix())
+          for item in (
+              "web/index.html", "web/app.js", "web/localization.js", "web/app.css",
+              "web/brand.svg", "web/vendor/jsQR.js", "web/vendor/qrcode.min.js",
+              "assets/app-icon.png", "assets/taskbar-light-radar.ico",
+              "assets/provider-icons/openai-dark.png", "assets/provider-icons/openai-light.png",
+          )],
         (str(build_info), "vram_radar"),
         (str(project_root / "LICENSE"), "."),
         (str(project_root / "docs" / "third-party-notices.md"), "."),

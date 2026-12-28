@@ -230,6 +230,11 @@ let serverNavigationSyncPausedUntil = 0;
 // scroll back to the pre-click anchor (often the bottom H100 ACP card).
 let sidebarJumpServerId = '';
 let sidebarJumpUntil = 0;
+// Token survives viewportScrollGeneration bumps from refresh()/pointerdown so
+// multi-frame centering is not cancelled mid-jump (that left the viewport on
+// the pre-click bottom/H100 card when revision was unchanged).
+let sidebarJumpGeneration = 0;
+let sidebarJumpAssertFrame = null;
 let stuckChromeFrame = null;
 let cachedTitlebarHeightPx = 62;
 let lastStuckServerId = '';
@@ -323,6 +328,56 @@ let directoryRequestSequence = 0;
 let directoryFreshnessTimer = null;
 const MAX_DIRECTORY_ROOTS_PER_SERVER = 32;
 const DIRECTORY_FRESHNESS_ERROR_RETRY_MS = 30_000;
+const MAX_OPEN_PROCESS_COMMANDS = 64;
+const MAX_OPENED_MODULE_MEMORY = MAX_SERVER_LEAVE_MEMORY;
+
+function prunePrefixedServerKeys(collection, knownIds) {
+  const keys = collection instanceof Map ? [...collection.keys()] : [...collection];
+  for (const key of keys) {
+    const serverId = String(key).split(':')[0];
+    if (!knownIds.has(serverId)) collection.delete(key);
+  }
+}
+
+function pruneBoundedMap(map, limit) {
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    map.delete(oldest);
+  }
+}
+
+function pruneServerScopedUiState(servers) {
+  const knownIds = new Set((servers || []).map(server => server.server_id || server.id).filter(Boolean));
+  for (const map of [
+    favoriteGpuOnlyViewByServer,
+    lastOpenedModuleByServer,
+    lastOpenedModuleTitleByServer,
+    directoryTrees,
+    clusterNodePages,
+    clusterNodeRequestGenerations,
+    serverLeaveMemory,
+  ]) {
+    for (const serverId of [...map.keys()]) {
+      if (!knownIds.has(serverId)) map.delete(serverId);
+    }
+  }
+  // Prefixed keys: serverId:... (and optional :closed suffix).
+  prunePrefixedServerKeys(openClusters, knownIds);
+  prunePrefixedServerKeys(openTaskGroups, knownIds);
+  prunePrefixedServerKeys(openDirectoryNodes, knownIds);
+  prunePrefixedServerKeys(openContextNotes, knownIds);
+  prunePrefixedServerKeys(openProcessCommands, knownIds);
+  prunePrefixedServerKeys(directoryFreshnessDeadlines, knownIds);
+  prunePrefixedServerKeys(directoryRequestTokens, knownIds);
+  prunePrefixedServerKeys(directoryLoadsInFlight, knownIds);
+  pruneBoundedMap(lastOpenedModuleByServer, MAX_OPENED_MODULE_MEMORY);
+  pruneBoundedMap(lastOpenedModuleTitleByServer, MAX_OPENED_MODULE_MEMORY);
+  while (openProcessCommands.size > MAX_OPEN_PROCESS_COMMANDS) {
+    const oldest = openProcessCommands.values().next().value;
+    openProcessCommands.delete(oldest);
+  }
+}
+
 const uiRenderMetrics = Object.seal({
   fullRenders: 0,
   serverCardCreates: 0,
@@ -1407,12 +1462,22 @@ function navigationFocusMetrics() {
   // pixel space (scrollBy(dx) moves a rect by dx). Prefer visualViewport.height when
   // present so the focus line stays in that same space; fall back to innerHeight.
   const zoom = Number(uiZoom) > 0 ? Number(uiZoom) : 1;
+  const cachedChrome = (cachedTitlebarHeightPx
+    || Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--titlebar-height'))
+    || 62) * zoom;
+  // Sticky .titlebar detaches under html/body overflow-x:hidden + html{zoom}
+  // (same WebView2/Chromium trap the navigator fixed-dock comment calls out).
+  // Trust live GBR.bottom only while the bar is actually parked in the top
+  // chrome band; otherwise scroll math aims past maxScroll and clamps on H100.
   const titlebarEl = document.querySelector('.titlebar');
-  const titlebar = titlebarEl
-    ? titlebarEl.getBoundingClientRect().bottom
-    : (cachedTitlebarHeightPx
-      || Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--titlebar-height'))
-      || 62) * zoom;
+  let titlebar = cachedChrome;
+  if (titlebarEl) {
+    const bottom = titlebarEl.getBoundingClientRect().bottom;
+    const chromeCap = Math.max(cachedChrome * 2.5, 160);
+    if (Number.isFinite(bottom) && bottom > 0 && bottom <= chromeCap) {
+      titlebar = bottom;
+    }
+  }
   const viewportHeight = Math.max(
     1,
     (window.visualViewport && window.visualViewport.height)
@@ -1570,14 +1635,74 @@ function scrollClusterSummaryUnderSticky(details) {
   }
 }
 
-function bumpViewportScrollGeneration() {
+function isSidebarJumpActive() {
+  return Boolean(sidebarJumpServerId) && Date.now() < sidebarJumpUntil;
+}
+
+function clearSidebarJump(reason = '') {
+  if (!sidebarJumpServerId && sidebarJumpUntil <= Date.now()) return;
+  sidebarJumpServerId = '';
+  sidebarJumpUntil = 0;
+  sidebarJumpGeneration += 1;
+  void reason;
+}
+
+function bumpViewportScrollGeneration(event) {
+  // User intent that should abandon an in-flight sidebar jump. Navigator
+  // pointerdown is the jump itself — navigateToServer replaces the token.
+  const type = event && event.type ? event.type : '';
+  if (isSidebarJumpActive()) {
+    if (type === 'wheel' || type === 'keydown') {
+      clearSidebarJump(type);
+    } else if (type === 'pointerdown' || type === 'touchstart') {
+      const target = event?.target;
+      if (!(target && target.closest && target.closest('.server-navigator'))) {
+        clearSidebarJump(type);
+      }
+    }
+  }
   viewportScrollGeneration += 1;
   return viewportScrollGeneration;
 }
 
 function beginExpandFollowScroll() {
   if (suppressExpandFollowScroll > 0) return 0;
+  // User-opened module owns the viewport; abandon sidebar jump centering.
+  clearSidebarJump('expand-follow');
   return bumpViewportScrollGeneration();
+}
+
+function serverCardById(serverId) {
+  const id = String(serverId || '').trim();
+  if (!id) return null;
+  const byAnchor = document.getElementById(serverCardAnchor(id));
+  if (byAnchor?.isConnected && byAnchor.classList?.contains('server-card')) return byAnchor;
+  const mapped = serverNavigationCardsById.get(id);
+  if (mapped?.isConnected) return mapped;
+  if (ui?.list?.querySelector) {
+    return ui.list.querySelector(`:scope > .server-card[data-server-id="${CSS.escape(id)}"]`);
+  }
+  return null;
+}
+
+function scheduleSidebarJumpAssert() {
+  if (sidebarJumpAssertFrame != null) return;
+  sidebarJumpAssertFrame = window.requestAnimationFrame(() => {
+    sidebarJumpAssertFrame = null;
+    if (!isSidebarJumpActive()) return;
+    const id = sidebarJumpServerId;
+    const card = serverCardById(id);
+    if (!card) return;
+    const { focusLine } = navigationFocusMetrics();
+    const probeTop = viewportTopLayoutPx(serverScrollProbe(card));
+    // Re-center only when the click target left the reading band — avoids
+    // scroll-event feedback loops when already centered.
+    if (serverCardOutsideViewport(id) || probeTop > focusLine + 64 || probeTop < focusLine - 120) {
+      scrollServerIntoVisualCenter(id);
+      setActiveServer(id);
+      lastStuckServerId = '';
+    }
+  });
 }
 
 function markProgrammaticOpenDetails(root) {
@@ -1597,6 +1722,7 @@ function afterExpandLayout(callback, generation = viewportScrollGeneration) {
 }
 
 function forceScrollExpandedClusterToTop(details, generation = viewportScrollGeneration) {
+  if (isSidebarJumpActive()) return;
   if (!details?.isConnected || !details.open || generation !== viewportScrollGeneration) return;
   const anchor = expandedSectionFirstLine(details);
   if (!(anchor instanceof Element)) return;
@@ -1615,8 +1741,7 @@ function forceScrollExpandedClusterToTop(details, generation = viewportScrollGen
 function scrollServerIntoVisualCenter(serverId) {
   // Sidebar / directory jumps: land the target near the visual center of the
   // usable viewport below sticky titlebar — not just tucked under chrome.
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  const card = serverCardById(serverId);
   if (!card) return;
   setActiveServer(serverId);
   const { availableHeight, focusLine } = navigationFocusMetrics();
@@ -1624,12 +1749,26 @@ function scrollServerIntoVisualCenter(serverId) {
     || card.querySelector('.server-head')
     || card;
   const rect = focus.getBoundingClientRect();
-  // Use raw GBR vs focusLine: window.scrollBy moves GBR 1:1 under CSS zoom.
+  // Absolute scrollTo from document Y (GBR + scrollY) so a sticky prior head
+  // or mid-jump layout churn cannot no-op a scrollBy(delta…) on the wrong card.
   const focusSpan = Math.min(Math.max(rect.height, 48), availableHeight * 0.5);
-  const focusY = rect.top + focusSpan * 0.45;
-  const delta = focusY - focusLine;
-  if (Math.abs(delta) > 2) {
-    window.scrollBy({ top: delta, left: 0, behavior: 'auto' });
+  const focusDocY = window.scrollY + rect.top + focusSpan * 0.45;
+  const scrolling = document.scrollingElement || document.documentElement;
+  const maxScroll = Math.max(0, scrolling.scrollHeight - window.innerHeight);
+  let nextTop = Math.max(0, focusDocY - focusLine);
+  // Never ask past the document end — that clamps on the last (H100) card and
+  // looks like a successful jump while the rail alone moves to the click target.
+  nextTop = Math.min(nextTop, maxScroll);
+  if (Math.abs(nextTop - window.scrollY) > 2) {
+    window.scrollTo({ top: nextTop, left: 0, behavior: 'auto' });
+  }
+  // Last resort when chrome metrics / leave-offset still leave the card off-screen.
+  if (serverCardOutsideViewport(serverId)) {
+    try {
+      focus.scrollIntoView({ block: 'center', behavior: 'auto' });
+    } catch (_) {
+      focus.scrollIntoView(true);
+    }
   }
   updateLocationStrip();
 }
@@ -1698,6 +1837,7 @@ function updateStuckChrome() {
     : [...document.querySelectorAll('.server-card')];
 
   let stuckServerId = '';
+  let bestStuckDist = Number.POSITIVE_INFINITY;
   let best = null;
   let bestScore = Number.POSITIVE_INFINITY;
   const moduleCandidates = [];
@@ -1717,10 +1857,20 @@ function updateStuckChrome() {
 
     // Compare sentinel GBR to titlebar GBR.bottom (same space). Layout-px titlebar
     // under CSS zoom falsely kept isStuck=false, so the rail never followed.
-    const isStuck = sentinel ? sentinel.getBoundingClientRect().top < titlebarBottom + 1 : false;
+    const sentinelTop = sentinel ? sentinel.getBoundingClientRect().top : Number.POSITIVE_INFINITY;
+    const isStuck = sentinel ? sentinelTop < titlebarBottom + 1 : false;
     reserveServerHeadSpace(card, head, isStuck);
     const headHeight = setServerHeadHeight(card, head);
-    if (isStuck) stuckServerId = card.dataset.serverId || stuckServerId;
+    // Prefer the stuck card whose sentinel is closest under the titlebar — not
+    // merely the last DOM card that still intersects (tall prior cards stay
+    // "stuck" by sentinel and used to let the bottom/H100 card win).
+    if (isStuck) {
+      const dist = Math.abs(sentinelTop - titlebarBottom);
+      if (dist <= bestStuckDist) {
+        bestStuckDist = dist;
+        stuckServerId = card.dataset.serverId || stuckServerId;
+      }
+    }
 
     const stickLine = titlebar + headHeight;
     // Only stack a sticky module under a compact stuck server head. Otherwise
@@ -1734,11 +1884,17 @@ function updateStuckChrome() {
     }
   }
 
-  if (lastStuckServerId && lastStuckServerId !== stuckServerId) {
-    clearStuckServerHead(lastStuckServerId);
+  if (isSidebarJumpActive()) {
+    // Click target owns the rail; do not let sticky chrome claim the bottom card.
+    stuckServerId = sidebarJumpServerId || stuckServerId;
+    lastStuckServerId = '';
+  } else {
+    if (lastStuckServerId && lastStuckServerId !== stuckServerId) {
+      clearStuckServerHead(lastStuckServerId);
+    }
+    lastStuckServerId = stuckServerId;
   }
-  lastStuckServerId = stuckServerId;
-  if (stuckServerId && Date.now() >= serverNavigationSyncPausedUntil) {
+  if (stuckServerId && Date.now() >= serverNavigationSyncPausedUntil && !isSidebarJumpActive()) {
     setActiveServer(stuckServerId);
   }
 
@@ -1886,8 +2042,7 @@ function captureServerLeavePosition(serverId) {
 }
 
 function serverCardOutsideViewport(serverId) {
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  const card = serverCardById(serverId);
   if (!card) return true;
   const rect = card.getBoundingClientRect();
   const { titlebar, viewportHeight } = navigationFocusMetrics();
@@ -1899,8 +2054,7 @@ function serverCardOutsideViewport(serverId) {
 
 function restoreRememberedServerModule(serverId, moduleKey) {
   // Always re-resolve: live snapshot reconcile can replace the card between click and rAF.
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  const card = serverCardById(serverId);
   if (!card) {
     scrollServerIntoVisualCenter(serverId);
     return false;
@@ -1933,8 +2087,7 @@ function restoreRememberedServerModule(serverId, moduleKey) {
 }
 
 function restoreServerLeavePosition(serverId) {
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  const card = serverCardById(serverId);
   if (!card) return false;
   const memory = serverLeaveMemory.get(serverId);
   if (!memory) {
@@ -1967,9 +2120,7 @@ function restoreServerLeavePosition(serverId) {
   }
   const titlebar = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--titlebar-height')) || 62;
   if (Number.isFinite(memory.relativeOffset)) {
-    const latestCard = document.getElementById(serverCardAnchor(serverId))
-      || serverNavigationCardsById.get(serverId)
-      || card;
+    const latestCard = serverCardById(serverId) || card;
     const cardDocTop = window.scrollY + latestCard.getBoundingClientRect().top;
     window.scrollTo({
       top: Math.max(0, cardDocTop - titlebar + memory.relativeOffset),
@@ -1995,8 +2146,7 @@ function restoreServerLeavePosition(serverId) {
 }
 
 function scrollServerCardUnderTitlebar(serverId) {
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  const card = serverCardById(serverId);
   if (!card) return;
   setActiveServer(serverId);
   const titlebar = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--titlebar-height')) || 62;
@@ -3512,6 +3662,10 @@ function syncActiveServerFromScroll() {
   if (ui.serverNavigator.hidden) return;
   if (!serverNavigationCards.length) return;
   if (Date.now() < serverNavigationSyncPausedUntil) return;
+  if (isSidebarJumpActive()) {
+    setActiveServer(sidebarJumpServerId);
+    return;
+  }
 
   // Prefer the server whose sticky head is pinned under the titlebar — that is
   // the card the user is actually reading while a tall prior card scrolls by.
@@ -3521,11 +3675,16 @@ function syncActiveServerFromScroll() {
   }
 
   // IntersectionObserver focus-band hit (in-flow sentinel) when nothing stuck yet.
+  // Walk top→bottom but keep the FIRST intersecting card near the focus band,
+  // not the last DOM id (bottom/H100 always won when several probes overlapped).
   if (serverNavSpyIntersecting.size) {
     let chosen = '';
     for (const card of serverNavigationCards) {
       const id = card.dataset.serverId;
-      if (id && serverNavSpyIntersecting.has(id)) chosen = id;
+      if (id && serverNavSpyIntersecting.has(id)) {
+        chosen = id;
+        break;
+      }
     }
     if (chosen) {
       setActiveServer(chosen);
@@ -3704,33 +3863,35 @@ function navigateToServer(serverId) {
       render(currentSnapshot);
     }
   }
-  // Bump after any fleet-page reconcile so restore/center passes are not cancelled.
-  const generation = bumpViewportScrollGeneration();
-  const card = document.getElementById(serverCardAnchor(serverId))
-    || serverNavigationCardsById.get(serverId);
+  // Bump cancels stale expand-follow passes. Jump centering uses sidebarJumpGeneration
+  // so a concurrent refresh()/pointerdown generation bump cannot abort it.
+  bumpViewportScrollGeneration();
+  const card = serverCardById(serverId);
   if (!card) return;
-  // Hold the jump target across live ACP/SSH card reconciles: those used to
-  // bump viewportScrollGeneration (cancelling rAF centering) and restore the
-  // pre-click anchor — which at the page bottom is always H100.
+  // Hold the click target across live ACP/SSH card reconciles AND status polls:
+  // refresh() used to bump viewportScrollGeneration (cancelling rAF centering)
+  // then skip render when revision was unchanged — viewport stayed on the
+  // pre-click bottom/H100 card. Tokenized finish survives that bump.
+  sidebarJumpGeneration += 1;
+  const jumpGeneration = sidebarJumpGeneration;
   sidebarJumpServerId = serverId;
-  sidebarJumpUntil = Date.now() + 1800;
+  sidebarJumpUntil = Date.now() + 2800;
   lastStuckServerId = '';
-  pauseServerNavigationSync(1800);
+  pauseServerNavigationSync(2800);
   setActiveServer(serverId);
   restoreServerLeavePosition(serverId);
   // Sidebar clicks must land near visual center. Leave-restore / under-titlebar
   // alone often only nudges a little while the card stays at the top edge.
   const finishSidebarJump = () => {
-    if (generation !== viewportScrollGeneration) return;
-    if (sidebarJumpServerId && sidebarJumpServerId !== serverId) return;
+    if (jumpGeneration !== sidebarJumpGeneration) return;
+    if (sidebarJumpServerId !== serverId) return;
     scrollServerIntoVisualCenter(serverId);
     if (serverCardOutsideViewport(serverId)) {
       scrollServerIntoVisualCenter(serverId);
     }
     // If zoom/layout left the probe below the focus line, the scroll-spy would
     // hand the rail marker back to a tall prior card — nudge once more.
-    const targetCard = document.getElementById(serverCardAnchor(serverId))
-      || serverNavigationCardsById.get(serverId);
+    const targetCard = serverCardById(serverId);
     const { focusLine } = navigationFocusMetrics();
     if (targetCard && viewportTopLayoutPx(serverScrollProbe(targetCard)) > focusLine + 48) {
       scrollServerIntoVisualCenter(serverId);
@@ -3739,8 +3900,8 @@ function navigateToServer(serverId) {
     // rail marker once the scroll-spy pause ends.
     setActiveServer(serverId);
     lastStuckServerId = '';
-    pauseServerNavigationSync(1200);
-    sidebarJumpUntil = Math.max(sidebarJumpUntil, Date.now() + 1200);
+    pauseServerNavigationSync(1600);
+    sidebarJumpUntil = Math.max(sidebarJumpUntil, Date.now() + 1600);
   };
   finishSidebarJump();
   // Leave-restore schedules its own rAF; run after it so centering wins the race.
@@ -3748,6 +3909,8 @@ function navigateToServer(serverId) {
   requestAnimationFrame(() => requestAnimationFrame(finishSidebarJump));
   window.setTimeout(finishSidebarJump, 120);
   window.setTimeout(finishSidebarJump, 320);
+  window.setTimeout(finishSidebarJump, 700);
+  window.setTimeout(finishSidebarJump, 1400);
   const server = currentSnapshot?.servers?.find(item => item.server_id === serverId);
   ui.serverNavigatorStatus.textContent = server
     ? `已定位到服务器 ${server.display_name}`
@@ -3968,7 +4131,7 @@ function reconcileServerCards(entries) {
   const anchorId = anchorCard?.dataset.serverId;
   const anchorTop = anchorCard?.getBoundingClientRect().top;
   let mutated = false;
-  const jumpTarget = (Date.now() < sidebarJumpUntil && sidebarJumpServerId) ? sidebarJumpServerId : '';
+  const jumpTarget = isSidebarJumpActive() ? sidebarJumpServerId : '';
   // During an explicit sidebar jump, keep the navigate generation alive so its
   // centering rAFs are not cancelled, and do not snap back to the old anchor.
   const restoreGeneration = jumpTarget ? viewportScrollGeneration : bumpViewportScrollGeneration();
@@ -4016,18 +4179,26 @@ function reconcileServerCards(entries) {
     suppressExpandFollowScroll = Math.max(0, suppressExpandFollowScroll - 1);
   }
   const restoreScroll = () => {
-    const liveJump = (Date.now() < sidebarJumpUntil && sidebarJumpServerId) ? sidebarJumpServerId : jumpTarget;
+    const liveJump = isSidebarJumpActive() ? sidebarJumpServerId : jumpTarget;
     if (liveJump) {
       // Re-assert the clicked server after DOM churn instead of the pre-jump anchor.
       scrollServerIntoVisualCenter(liveJump);
       if (serverCardOutsideViewport(liveJump)) scrollServerIntoVisualCenter(liveJump);
       setActiveServer(liveJump);
-      pauseServerNavigationSync(900);
+      lastStuckServerId = '';
+      pauseServerNavigationSync(1200);
+      sidebarJumpUntil = Math.max(sidebarJumpUntil, Date.now() + 1200);
       return;
     }
     // Drop restore if a newer user navigate/expand claimed the viewport.
     if (!mutated || restoreGeneration !== viewportScrollGeneration) return;
-    const anchor = anchorId ? document.getElementById(serverCardAnchor(anchorId)) : null;
+    // Never snap back to a pre-click bottom/H100 anchor while sync is paused
+    // for a just-finished jump (sidebarJumpUntil may have expired mid-rAF).
+    if (Date.now() < serverNavigationSyncPausedUntil && activeServerId && anchorId && anchorId !== activeServerId) {
+      scrollServerIntoVisualCenter(activeServerId);
+      return;
+    }
+    const anchor = anchorId ? serverCardById(anchorId) : null;
     const top = anchor && Number.isFinite(anchorTop)
       ? window.scrollY + anchor.getBoundingClientRect().top - anchorTop
       : preservedScrollY;
@@ -4037,6 +4208,7 @@ function reconcileServerCards(entries) {
   };
   restoreScroll();
   afterExpandLayout(restoreScroll, restoreGeneration);
+  return mutated;
 }
 
 function snapshotRevision(snapshot) {
@@ -4145,13 +4317,15 @@ function render(snapshot) {
     ui.notice.hidden = true;
     ui.notice.replaceChildren();
   }
+  pruneServerScopedUiState(snapshot.servers);
+  let cardsMutated = !snapshot.servers.length;
   if (!snapshot.servers.length) {
     ui.list.replaceChildren();
     renderedServerCardSignatures.clear();
   } else {
     const displayServers = orderedServersForDisplay(snapshot.servers);
     const entries = mainServerEntries(displayServers);
-    reconcileServerCards(entries);
+    cardsMutated = Boolean(reconcileServerCards(entries));
     if (entries.length && !entries.some(item => item.server.server_id === activeServerId)) activeServerId = entries[0].server.server_id;
   }
   const displayServersForNav = orderedServersForDisplay(snapshot.servers);
@@ -4171,9 +4345,13 @@ function render(snapshot) {
   }
   applyDashboardDisclosureMode();
   scheduleDirectoryFreshnessValidation();
-  syncStickyLayoutOffsets();
-  observeStickyLayoutTargets();
-  updateStuckChrome();
+  // in_flight-only revision bumps often leave card DOM unchanged — skip forced
+  // sticky remeasure/observer churn so the UI stays smooth during refresh.
+  if (cardsMutated) {
+    syncStickyLayoutOffsets();
+    observeStickyLayoutTargets();
+    updateStuckChrome();
+  }
   if (Array.isArray(snapshot.pending_alias_choices)) {
     syncPendingAliasChoices(snapshot);
   } else if (currentProfile) {
@@ -4479,8 +4657,10 @@ function scheduleRefreshCompletion(generation, attempt = 0) {
 
 async function refresh(force = false, serverId = null) {
   const generation = ++refreshPollGeneration;
-  // Cancel leftover expand-follow / navigate scroll passes before DOM churn.
-  bumpViewportScrollGeneration();
+  // Cancel leftover expand-follow passes before DOM churn — but never abort an
+  // in-flight sidebar jump. Bumping here used to cancel finishSidebarJump while
+  // skipping render on an unchanged revision, leaving the viewport on H100.
+  if (!isSidebarJumpActive()) bumpViewportScrollGeneration();
   window.clearTimeout(refreshPollTimer);
   ui.refresh.disabled = true;
   setRefreshClock('正在读取服务器…', true);
@@ -4492,6 +4672,11 @@ async function refresh(force = false, serverId = null) {
       render(snapshot);
     } else {
       syncUnchangedSnapshotStatus(snapshot);
+    }
+    if (isSidebarJumpActive()) {
+      scrollServerIntoVisualCenter(sidebarJumpServerId);
+      setActiveServer(sidebarJumpServerId);
+      lastStuckServerId = '';
     }
     if (snapshot.monitoring?.in_flight && api?.get_snapshot) {
       scheduleRefreshCompletion(generation);
@@ -4893,6 +5078,7 @@ function rememberIgnoredSshAlias(value) {
 }
 
 function clearConnectionTestResult(editor) {
+  delete editor.dataset.connectionTest;
   const output = editor.querySelector('.connection-test-result');
   output.hidden = true;
   output.replaceChildren();
@@ -4914,7 +5100,10 @@ function serverEditorHasUnsavedConnectionChanges(editor, savedServer) {
   if (!savedServer) return true;
   const value = name => editor.querySelector(`[data-field="${name}"]`).value.trim();
   return value('id') !== String(savedServer.id || '')
-    || value('backend') !== String(savedServer.backend || '')
+    || value('backend') !== (savedServer.auto_detect_backend ? 'auto' : String(savedServer.backend || ''))
+    || (!['local', 'sensecore_acp'].includes(value('backend')) &&
+        (Number(value('connect_timeout_seconds')) !== Number(savedServer.connect_timeout_seconds ?? 10)
+         || ['slurm_module', 'slurm_bin_directory', 'slurm_init_script'].some(field => value(field) !== String(savedServer[field] || ''))))
     || ['acp_workspace', 'acp_cluster', 'acp_zone', 'acp_sco_path', 'acp_profile'].some(field => value(field) !== String(savedServer[field] || ''))
     || value('ssh_alias') !== String(savedServer.ssh_alias || '')
     || value('host') !== String(savedServer.host || '')
@@ -5003,14 +5192,19 @@ async function testServerEditorConnection(editor) {
     return;
   }
   button.disabled = true;
+  editor.dataset.connectionTest = 'pending';
   output.textContent = '正在测试已保存的连接配置…';
   output.hidden = false;
   try {
     const result = await api.test_connection(serverId);
     if (result?.profile) acceptProfile(result.profile);
+    if (editor.dataset.connectionTest !== 'pending') return;
+    editor.dataset.connectionTest = result?.ok ? 'passed' : 'failed';
     const stages = (result?.stages || []).slice(0, 8);
     output.innerHTML = `<strong>${result?.ok ? '连接测试通过' : '连接测试未通过'}</strong>${stages.length ? `<ol>${stages.map(stage => `<li class="${escapeHtml(stage.state || '')}"><span>${escapeHtml(stage.label || stage.id)}</span><small>${escapeHtml(stage.message || '')}</small></li>`).join('')}</ol>` : `<span>${escapeHtml(result?.error || '')}</span>`}`;
   } catch (error) {
+    if (editor.dataset.connectionTest !== 'pending') return;
+    editor.dataset.connectionTest = 'failed';
     output.textContent = error.message || String(error);
   } finally {
     button.disabled = false;
@@ -5302,6 +5496,7 @@ function addServerEditor(server = {}, options = {}) {
     editor.querySelector('.server-editor-more-body').querySelectorAll('label').forEach(label => {
       if (!label.querySelector('[data-field="id"]')) label.hidden = local || acp;
     });
+    editor.querySelector('[data-field="connect_timeout_seconds"]').disabled = local || acp;
     const slurm = backend === 'slurm_ssh' || (backend === 'auto' && values._detected_backend === 'slurm_ssh');
     editor.querySelectorAll('[data-slurm-environment]').forEach(field => { field.hidden = !slurm; });
     editor.querySelector('[data-command-summary-help]').textContent = slurm
@@ -5414,7 +5609,13 @@ function invalidServerDraft() {
         if (!String(draft[field] || '').trim()) return {index, field, message: '请填写 工作区、集群和可用区'};
       }
     }
-    const port = Number(draft.port || 22);
+    if (!['local', 'sensecore_acp'].includes(draft.backend)) {
+      const timeout = Number(draft.connect_timeout_seconds ?? 10);
+      if (!Number.isInteger(timeout) || timeout < 3 || timeout > 60) {
+        return {index, field: 'connect_timeout_seconds', message: '连接超时必须是 3 到 60 之间的整数'};
+      }
+    }
+    const port = Number(draft.port ?? 22);
     if (!Number.isInteger(port) || port < 1 || port > 65535) return {index, field: 'port', message: '端口必须在 1 到 65535 之间'};
     if (draft.slurm_module && !/^[A-Za-z0-9][A-Za-z0-9._+/@:-]{0,255}$/.test(draft.slurm_module)) {
       return {index, field: 'slurm_module', message: 'Slurm 模块名只能包含字母、数字和 . _ + / @ : -'};
@@ -5811,13 +6012,13 @@ function collectProfile() {
       ssh_config_file: value('ssh_config_file'),
       port_override: Boolean(draft.port_override),
       enabled: draft.enabled !== false,
-      connect_timeout_seconds: Number(existing?.connect_timeout_seconds || 10),
+      connect_timeout_seconds: Number(draft.connect_timeout_seconds ?? existing?.connect_timeout_seconds ?? 10),
       show_other_user_commands: Boolean(draft.show_other_user_commands),
       auto_detect_backend: selectedBackend === 'auto',
     };
     if (draft.default_work_directory || existing?.default_work_directory) server.default_work_directory = draft.default_work_directory || existing.default_work_directory;
     for (const field of ['slurm_module', 'slurm_bin_directory', 'slurm_init_script']) {
-      if (draft[field] || existing?.[field]) server[field] = draft[field] || existing[field];
+      if (draft[field] ?? existing?.[field]) server[field] = draft[field] ?? existing[field];
     }
     if (draft.prefer_identity_auth || existing?.prefer_identity_auth) server.prefer_identity_auth = true;
     if (server.backend === 'slurm_ssh') server.gpu_memory_gib = draft.gpu_memory_gib || {};
@@ -5861,7 +6062,7 @@ function collectPasswordUpdates() {
   syncVisibleServerDrafts();
   const updates = {};
   settingsServerDrafts.forEach(draft => {
-    if (draft.backend === 'sensecore_acp') return;
+    if (draft.backend === 'sensecore_acp' || draft.backend === 'local') return;
     const serverId = String(draft.id || '').trim();
     const enteredValue = draft._password || '';
     const clearRequested = Boolean(draft._clear_password);
@@ -6027,6 +6228,7 @@ let lastMigratePreview = null;
 let pendingMigrateImportText = '';
 let migrateTargetsLoaded = false;
 let migrateLanPollTimer = 0;
+let migrateLanPollPending = false;
 
 function setMigrateStatus(el, message, {error = false} = {}) {
   if (!el) return;
@@ -6534,15 +6736,20 @@ function renderLanTransferStatus(transfer) {
 }
 
 async function refreshLanTransferStatus() {
-  if (!api?.lan_migrate_transfer_status) return;
+  if (!api?.lan_migrate_transfer_status || migrateLanPollPending) return;
+  const timer = migrateLanPollTimer;
+  migrateLanPollPending = true;
   try {
     const result = await api.lan_migrate_transfer_status();
+    if (timer !== migrateLanPollTimer) return;
     renderLanTransferStatus(result?.transfer);
     if (!result?.transfer?.active && migrateLanPollTimer) {
       clearInterval(migrateLanPollTimer);
       migrateLanPollTimer = 0;
     }
-  } catch (_) {}
+  } catch (_) {} finally {
+    migrateLanPollPending = false;
+  }
 }
 
 async function startLanMigrateTransfer() {
@@ -7188,7 +7395,14 @@ document.addEventListener('click', event => {
 document.addEventListener('toggle', event => {
   const userExpanded = userExpandedDetails.delete(event.target);
   if (event.target.dataset?.bulkDisclosure === 'true') {
-    delete event.target.dataset.bulkDisclosure;
+    const detail = event.target;
+    // Keep the marker through the first paint so reconcile rebuilds do not
+    // replay detail-enter opacity/transform on every monitoring tick.
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        if (detail.isConnected) delete detail.dataset.bulkDisclosure;
+      });
+    });
     return;
   }
   if (ui.dashboardContent.contains(event.target)) dashboardDisclosureMode = 'default';
@@ -7571,6 +7785,7 @@ for (const type of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
 window.addEventListener('scroll', () => {
   scheduleServerNavigationSync();
   scheduleStuckChromeUpdate();
+  if (isSidebarJumpActive()) scheduleSidebarJumpAssert();
 }, {passive: true});
 window.addEventListener('resize', () => {
   syncStickyLayoutOffsets();

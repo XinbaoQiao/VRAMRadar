@@ -304,11 +304,163 @@ def refresh_windows_window_surface(window: Any) -> bool:
         return False
 
 
+def _primary_work_area(user32: Any) -> Any | None:
+    """Return the primary monitor work area, or None when Win32 refuses."""
+
+    work_area = _WindowRect()
+    if not user32.SystemParametersInfoW(48, 0, ctypes.byref(work_area), 0):  # SPI_GETWORKAREA
+        return None
+    return work_area
+
+
+def _monitor_work_area(user32: Any, rect: Any) -> Any | None:
+    """Return the work area for the monitor that owns ``rect``, else primary."""
+
+    monitor = user32.MonitorFromRect(ctypes.byref(rect), 0)  # MONITOR_DEFAULTTONULL
+    if not monitor:
+        return _primary_work_area(user32)
+
+    class _MonitorInfo(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("rcMonitor", _WindowRect),
+            ("rcWork", _WindowRect),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    info = _MonitorInfo()
+    info.cbSize = ctypes.sizeof(_MonitorInfo)
+    if not user32.GetMonitorInfoW(wintypes.HMONITOR(monitor), ctypes.byref(info)):
+        return _primary_work_area(user32)
+    return info.rcWork
+
+
+def _window_placement_is_usable(rect: Any, work_area: Any) -> bool:
+    """Reject restore bounds that only graze a monitor or sit on the taskbar.
+
+    ``MonitorFromRect(..., MONITOR_DEFAULTTONULL)`` stays non-zero for any
+    single-pixel intersection. After a tray hide/show cycle WinForms can leave
+    the form with its title bar jammed against the taskbar while that weak
+    test still reports "on screen". Require a usable title-bar band inside the
+    work area and a meaningful intersection so reopen is centered or restored
+    instead of flush to the taskbar.
+    """
+
+    width = int(rect.right) - int(rect.left)
+    height = int(rect.bottom) - int(rect.top)
+    if width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT:
+        return False
+    work_left = int(work_area.left)
+    work_top = int(work_area.top)
+    work_right = int(work_area.right)
+    work_bottom = int(work_area.bottom)
+    if work_right <= work_left or work_bottom <= work_top:
+        return False
+    # Title bar must remain clickable inside the work area (not under the
+    # taskbar and not completely above the top edge).
+    min_title_band = 48
+    if int(rect.top) > work_bottom - min_title_band:
+        return False
+    if int(rect.top) < work_top - 16:
+        return False
+    if int(rect.left) > work_right - 80 or int(rect.right) < work_left + 80:
+        return False
+    inter_left = max(int(rect.left), work_left)
+    inter_top = max(int(rect.top), work_top)
+    inter_right = min(int(rect.right), work_right)
+    inter_bottom = min(int(rect.bottom), work_bottom)
+    visible_width = inter_right - inter_left
+    visible_height = inter_bottom - inter_top
+    if visible_width < min(width, MIN_WINDOW_WIDTH) // 2:
+        return False
+    if visible_height < min(height, min_title_band * 2):
+        return False
+    return True
+
+
+# Last normal bounds captured immediately before a tray/application hide so a
+# later show can put the window back where the user left it instead of relying
+# only on size persistence and a weak on-screen test.
+_last_normal_window_bounds: tuple[int, int, int, int] | None = None
+_last_normal_window_bounds_lock = threading.Lock()
+
+
+def remember_windows_window_bounds(window: Any) -> bool:
+    """Remember the current normal on-work-area bounds before hiding."""
+
+    global _last_normal_window_bounds
+    if sys.platform != "win32":
+        return False
+    handle = _native_window_handle(window)
+    if not handle:
+        return False
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(wintypes.HWND(handle)) or user32.IsZoomed(wintypes.HWND(handle)):
+        return False
+    rect = _WindowRect()
+    if not user32.GetWindowRect(wintypes.HWND(handle), ctypes.byref(rect)):
+        return False
+    work_area = _monitor_work_area(user32, rect)
+    if work_area is None or not _window_placement_is_usable(rect, work_area):
+        return False
+    bounds = (
+        int(rect.left),
+        int(rect.top),
+        int(rect.right) - int(rect.left),
+        int(rect.bottom) - int(rect.top),
+    )
+    with _last_normal_window_bounds_lock:
+        _last_normal_window_bounds = bounds
+    return True
+
+
+def _apply_remembered_windows_window_bounds(window: Any) -> bool:
+    """Reapply bounds remembered across a hide when they still fit the work area."""
+
+    if sys.platform != "win32":
+        return False
+    with _last_normal_window_bounds_lock:
+        bounds = _last_normal_window_bounds
+    if bounds is None:
+        return False
+    handle = _native_window_handle(window)
+    if not handle:
+        return False
+    user32 = ctypes.windll.user32
+    x, y, width, height = bounds
+    probe = _WindowRect(x, y, x + width, y + height)
+    work_area = _monitor_work_area(user32, probe)
+    if work_area is None or not _window_placement_is_usable(probe, work_area):
+        return False
+    user32.ShowWindow(wintypes.HWND(handle), 9)  # SW_RESTORE
+    return bool(
+        user32.SetWindowPos(
+            wintypes.HWND(handle),
+            wintypes.HWND(0),
+            x,
+            y,
+            width,
+            height,
+            0x0044,
+        )
+    )  # SWP_NOZORDER | SWP_SHOWWINDOW
+
+
+def hide_window(window: Any) -> None:
+    """Hide a desktop window after remembering its last usable position."""
+
+    try:
+        remember_windows_window_bounds(window)
+    except Exception:
+        logging.getLogger("vram_radar").exception("failed to remember window bounds before hide")
+    window.hide()
+
+
 def recover_offscreen_windows_window(
     window: Any,
     preferred_geometry: WindowGeometry | None = None,
 ) -> bool:
-    """Recover off-screen or anomalously small restore bounds on Windows."""
+    """Recover off-screen, taskbar-jammed, or anomalously small restore bounds."""
     if sys.platform != "win32":
         return False
     handle = _native_window_handle(window)
@@ -316,8 +468,8 @@ def recover_offscreen_windows_window(
         logging.getLogger("vram_radar").info("window recovery skipped because no native handle was available")
         return False
     user32 = ctypes.windll.user32
-    work_area = _WindowRect()
-    if not user32.SystemParametersInfoW(48, 0, ctypes.byref(work_area), 0):  # SPI_GETWORKAREA
+    fallback_work = _primary_work_area(user32)
+    if fallback_work is None:
         return False
 
     preferred = (
@@ -333,9 +485,15 @@ def recover_offscreen_windows_window(
             return recovered
         width = rect.right - rect.left
         height = rect.bottom - rect.top
+        work_area = _monitor_work_area(user32, rect) or fallback_work
         owned_by_monitor = bool(user32.MonitorFromRect(ctypes.byref(rect), 0))
         invalid_size = width < MIN_WINDOW_WIDTH or height < MIN_WINDOW_HEIGHT
-        if owned_by_monitor and not invalid_size:
+        placement_ok = (
+            owned_by_monitor
+            and not invalid_size
+            and _window_placement_is_usable(rect, work_area)
+        )
+        if placement_ok:
             if not recovered:
                 return False
             stable_checks += 1
@@ -353,12 +511,15 @@ def recover_offscreen_windows_window(
                     rect.right,
                     rect.bottom,
                 )
-            work_width = max(1, work_area.right - work_area.left)
-            work_height = max(1, work_area.bottom - work_area.top)
+            # Prefer the monitor that still owns any remnant of the window; fall
+            # back to the primary work area when the form is fully detached.
+            target = work_area if owned_by_monitor else fallback_work
+            work_width = max(1, int(target.right) - int(target.left))
+            work_height = max(1, int(target.bottom) - int(target.top))
             width = min(work_width, max(MIN_WINDOW_WIDTH, preferred.width))
             height = min(work_height, max(MIN_WINDOW_HEIGHT, preferred.height))
-            x = work_area.left + max(0, (work_area.right - work_area.left - width) // 2)
-            y = work_area.top + max(0, (work_area.bottom - work_area.top - height) // 2)
+            x = int(target.left) + max(0, (work_width - width) // 2)
+            y = int(target.top) + max(0, (work_height - height) // 2)
             # A hidden minimized WinForms form can keep reapplying the shell's
             # sentinel coordinates. Force the native state out of minimized
             # before placing it back in the work area.
@@ -392,12 +553,15 @@ def restore_window(
     window.restore()
     window.show()
     try:
+        _apply_remembered_windows_window_bounds(window)
+    except Exception:
+        logging.getLogger("vram_radar").exception("failed to reapply remembered window bounds")
+    try:
         recover_offscreen_windows_window(window, preferred_geometry)
     except Exception:
         logging.getLogger("vram_radar").exception("failed to recover an off-screen window")
     if sys.platform == "win32":
         refresh_windows_window_surface(window)
-
 
 def create_windows_tray_icon(
     icon_path: Path,
@@ -592,7 +756,7 @@ class WindowsTrayController:
                 return
         try:
             if self.hide_application is None:
-                self.window.hide()
+                hide_window(self.window)
             elif self.hide_application() is False:
                 return
         except Exception:

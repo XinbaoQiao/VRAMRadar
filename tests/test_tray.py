@@ -445,6 +445,8 @@ class TrayControllerTests(unittest.TestCase):
         geometry = WindowGeometry(1040, 720)
         native_order = []
         with patch("vram_radar.tray.sys.platform", "win32"), patch(
+            "vram_radar.tray._last_normal_window_bounds", None
+        ), patch(
             "vram_radar.tray.recover_offscreen_windows_window",
             side_effect=lambda *_args: (native_order.append("recover") or True),
         ) as recover, patch(
@@ -683,6 +685,19 @@ class TrayControllerTests(unittest.TestCase):
                 left, top, right, bottom = self.rect
                 return int(right > 0 and bottom > 0 and left < 1920 and top < 1040)
 
+            def GetMonitorInfoW(self, _monitor, pointer):
+                info = pointer._obj
+                info.rcMonitor.left = 0
+                info.rcMonitor.top = 0
+                info.rcMonitor.right = 1920
+                info.rcMonitor.bottom = 1080
+                info.rcWork.left = 0
+                info.rcWork.top = 0
+                info.rcWork.right = 1920
+                info.rcWork.bottom = 1040
+                info.dwFlags = 1
+                return 1
+
             def ShowWindow(self, _handle, _state):
                 return 1
 
@@ -709,6 +724,153 @@ class TrayControllerTests(unittest.TestCase):
         self.assertTrue(recovered)
         self.assertTrue(user32.placements)
         self.assertEqual(user32.placements[0][2:], (1060, 720))
+
+
+    def test_offscreen_recovery_recenters_a_taskbar_jammed_window(self):
+        class FakeUser32:
+            def __init__(self) -> None:
+                # Title bar sits on the taskbar; MonitorFromRect still intersects.
+                self.rect = (300, 1000, 1360, 1720)
+                self.placements = []
+
+            def SystemParametersInfoW(self, _action, _parameter, pointer, _flags):
+                pointer._obj.left = 0
+                pointer._obj.top = 0
+                pointer._obj.right = 1920
+                pointer._obj.bottom = 1040
+                return 1
+
+            def GetWindowRect(self, _handle, pointer):
+                (
+                    pointer._obj.left,
+                    pointer._obj.top,
+                    pointer._obj.right,
+                    pointer._obj.bottom,
+                ) = self.rect
+                return 1
+
+            def MonitorFromRect(self, _pointer, _flags):
+                left, top, right, bottom = self.rect
+                return int(right > 0 and bottom > 0 and left < 1920 and top < 1080)
+
+            def GetMonitorInfoW(self, _monitor, pointer):
+                info = pointer._obj
+                info.rcMonitor.left = 0
+                info.rcMonitor.top = 0
+                info.rcMonitor.right = 1920
+                info.rcMonitor.bottom = 1080
+                info.rcWork.left = 0
+                info.rcWork.top = 0
+                info.rcWork.right = 1920
+                info.rcWork.bottom = 1040
+                info.dwFlags = 1
+                return 1
+
+            def ShowWindow(self, _handle, _state):
+                return 1
+
+            def SetWindowPos(self, _handle, _after, x, y, width, height, _flags):
+                self.placements.append((x, y, width, height))
+                self.rect = (x, y, x + width, y + height)
+                return 1
+
+            def SetForegroundWindow(self, _handle):
+                return 1
+
+        user32 = FakeUser32()
+        fake_windll = SimpleNamespace(user32=user32)
+        with patch("vram_radar.tray.sys.platform", "win32"), patch(
+            "vram_radar.tray._native_window_handle", return_value=321
+        ), patch("vram_radar.tray.ctypes.windll", fake_windll, create=True), patch(
+            "vram_radar.tray.time.sleep"
+        ):
+            recovered = tray.recover_offscreen_windows_window(
+                Mock(),
+                WindowGeometry(1060, 720),
+            )
+
+        self.assertTrue(recovered)
+        self.assertTrue(user32.placements)
+        x, y, width, height = user32.placements[0]
+        self.assertEqual((width, height), (1060, 720))
+        self.assertEqual(x, (1920 - 1060) // 2)
+        self.assertEqual(y, (1040 - 720) // 2)
+
+    def test_hide_remembers_bounds_and_restore_reapplies_them(self):
+        class FakeUser32:
+            def __init__(self) -> None:
+                self.rect = (180, 140, 1240, 860)
+                self.placements = []
+
+            def SystemParametersInfoW(self, _action, _parameter, pointer, _flags):
+                pointer._obj.left = 0
+                pointer._obj.top = 0
+                pointer._obj.right = 1920
+                pointer._obj.bottom = 1040
+                return 1
+
+            def GetWindowRect(self, _handle, pointer):
+                (
+                    pointer._obj.left,
+                    pointer._obj.top,
+                    pointer._obj.right,
+                    pointer._obj.bottom,
+                ) = self.rect
+                return 1
+
+            def MonitorFromRect(self, _pointer, _flags):
+                return 1
+
+            def GetMonitorInfoW(self, _monitor, pointer):
+                info = pointer._obj
+                info.rcMonitor.left = 0
+                info.rcMonitor.top = 0
+                info.rcMonitor.right = 1920
+                info.rcMonitor.bottom = 1080
+                info.rcWork.left = 0
+                info.rcWork.top = 0
+                info.rcWork.right = 1920
+                info.rcWork.bottom = 1040
+                info.dwFlags = 1
+                return 1
+
+            def IsIconic(self, _handle):
+                return 0
+
+            def IsZoomed(self, _handle):
+                return 0
+
+            def ShowWindow(self, _handle, _state):
+                return 1
+
+            def SetWindowPos(self, _handle, _after, x, y, width, height, _flags):
+                self.placements.append((x, y, width, height))
+                self.rect = (x, y, x + width, y + height)
+                return 1
+
+            def SetForegroundWindow(self, _handle):
+                return 1
+
+        user32 = FakeUser32()
+        fake_windll = SimpleNamespace(user32=user32)
+        window = Mock()
+        with patch("vram_radar.tray.sys.platform", "win32"), patch(
+            "vram_radar.tray._native_window_handle", return_value=321
+        ), patch("vram_radar.tray.ctypes.windll", fake_windll, create=True), patch(
+            "vram_radar.tray.time.sleep"
+        ), patch(
+            "vram_radar.tray.refresh_windows_window_surface", return_value=True
+        ):
+            tray._last_normal_window_bounds = None
+            self.assertTrue(tray.remember_windows_window_bounds(window))
+            # Simulate a corrupted show that jams the form against the taskbar.
+            user32.rect = (180, 1000, 1240, 1720)
+            restore_window(window, WindowGeometry(1060, 720))
+
+        window.restore.assert_called_once_with()
+        window.show.assert_called_once_with()
+        self.assertTrue(user32.placements)
+        self.assertEqual(user32.placements[0], (180, 140, 1060, 720))
 
 
 if __name__ == "__main__":
