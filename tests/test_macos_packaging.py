@@ -105,7 +105,8 @@ class MacOSPackagingContractTests(unittest.TestCase):
         self.assertEqual(environment["VRAM_RADAR_RELEASE_TAG"], "v0.8.8")
 
     def test_ci_builds_validated_native_apple_silicon_and_intel_packages_without_secrets(self) -> None:
-        self.assertIn("runner: macos-14", self.workflow)
+        self.assertEqual(self.workflow.count("runner: macos-15\n"), 2)
+        self.assertIn("runs-on: macos-15\n", self.workflow)
         self.assertIn("runner: macos-15-intel", self.workflow)
         self.assertIn("VRAM_RADAR_RELEASE_TAG: ${{ inputs.release_tag }}", self.workflow)
         self.assertIn("VRAM_RADAR_EXPECTED_MACOS_ARCH: ${{ matrix.arch }}", self.workflow)

@@ -122,7 +122,7 @@ Download from the [latest release](../../releases/latest).
 | Platform | File | Notes |
 |---|---|---|
 | Windows x64 | `VRAMRadar-Setup-1.0.9.exe` | Per-user installer, no administrator rights. The installer is not code-signed, so SmartScreen may show "Windows protected your PC"; choose **More info → Run anyway** after verifying the file. |
-| macOS | `VRAMRadar-1.0.9-macos.zip` | Contains `VRAM Radar (Apple Silicon).app` (arm64, macOS 14+) and `VRAM Radar (Intel).app` (x86_64, macOS 15+). Unsigned and unnotarized; see below. |
+| macOS | `VRAMRadar-1.0.9-macos.zip` | Contains `VRAM Radar (Apple Silicon).app` (arm64, tested on macOS 15) and `VRAM Radar (Intel).app` (x86_64, macOS 15+). Unsigned and unnotarized; see below. |
 
 The latest release contains exactly the two files users need to download. On
 Windows, the installer is the recommended download: it preserves the Start-menu

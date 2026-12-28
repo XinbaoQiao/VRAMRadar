@@ -113,7 +113,7 @@ https://github.com/XinbaoQiao/VRAMRadar/raw/main/docs/assets/readme/vram-radar-d
 | 平台 | 文件 | 说明 |
 |---|---|---|
 | Windows x64 | `VRAMRadar-Setup-1.0.9.exe` | 按用户安装，无需管理员权限。安装程序尚未代码签名，SmartScreen 可能提示“Windows 已保护你的电脑”；确认文件来源后选择 **更多信息 → 仍要运行**。 |
-| macOS | `VRAMRadar-1.0.9-macos.zip` | 包含 `VRAM Radar (Apple Silicon).app`（arm64，macOS 14+）和 `VRAM Radar (Intel).app`（x86_64，macOS 15+）。应用未使用 Apple Developer ID 签名，也未公证；首次启动请在 Finder 中右键应用并选择 **打开**。 |
+| macOS | `VRAMRadar-1.0.9-macos.zip` | 包含 `VRAM Radar (Apple Silicon).app`（arm64，在 macOS 15 上验证）和 `VRAM Radar (Intel).app`（x86_64，macOS 15+）。应用未使用 Apple Developer ID 签名，也未公证；首次启动请在 Finder 中右键应用并选择 **打开**。 |
 
 请勿全局关闭 SmartScreen 或 Gatekeeper。详见
 [Windows 安装与更新](docs/windows-install-and-update.md)、
