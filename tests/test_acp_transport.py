@@ -19,9 +19,9 @@ from vram_radar.service import DashboardService, connection_fingerprint
 
 class AcpTransportTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]/"work")
+        self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.python = self.root/"python.exe";self.python.write_bytes(b"fixture-runtime")
         self.helper = self.root/"monitor.py";self.helper.write_bytes(b"# fixture helper")
         self.server = ServerProfile.from_dict(dict(id="ACP", backend="sensecore_acp", acp_workspace="w",

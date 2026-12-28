@@ -53,7 +53,7 @@ class ServerCatalogTests(unittest.TestCase):
             ("servers.toml", '[servers.acp]\nbackend="ssh"\nssh_alias="other"\n'),
             ("config", 'Host acp\n  HostName example.invalid\n'),
         )
-        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1]/"work") as temporary:
+        with tempfile.TemporaryDirectory() as temporary:
             for name, content in sources:
                 with self.subTest(source=content):
                     path = Path(temporary)/name
