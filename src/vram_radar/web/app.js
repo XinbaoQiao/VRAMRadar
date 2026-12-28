@@ -230,7 +230,7 @@ let serverNavigationSyncPausedUntil = 0;
 // scroll back to the pre-click anchor (often the bottom H100 ACP card).
 let sidebarJumpServerId = '';
 let sidebarJumpUntil = 0;
-// Token survives viewportScrollGeneration bumps from refresh()/pointerdown so
+// This counter survives viewportScrollGeneration bumps from refresh()/pointerdown so
 // multi-frame centering is not cancelled mid-jump (that left the viewport on
 // the pre-click bottom/H100 card when revision was unchanged).
 let sidebarJumpGeneration = 0;
@@ -241,28 +241,27 @@ let lastStuckServerId = '';
 let lastStickyActiveModule = null;
 let lastLocationStripKey = '';
 const lastServerHeadHeightByCard = new WeakMap();
-const expandedServerHeadHeight = new WeakMap();
-
 function reserveServerHeadSpace(card, head, stuck) {
   const wantStuck = Boolean(stuck);
   const wasStuck = head.classList.contains('is-stuck');
-  // Capture expanded height only while unstuck; once sticky, stay out of the
-  // scroll-path measure loop so unchanged frames skip forced reflows.
-  if (!wasStuck) {
-    expandedServerHeadHeight.set(card, head.getBoundingClientRect().height);
-  }
   if (wasStuck === wantStuck) return;
+  // Measure the whole card only on transitions. WebKit can reflow siblings
+  // when the header switches grids, so the header delta alone is insufficient.
+  const before = wantStuck ? card.getBoundingClientRect().height : 0;
   head.classList.toggle('is-stuck', wantStuck);
   let spacer = card.querySelector('.server-head-spacer');
+  if (!wantStuck) {
+    if (spacer) spacer.style.height = '0px';
+    return;
+  }
   if (!spacer) {
     spacer = document.createElement('div');
     spacer.className = 'server-head-spacer';
     spacer.setAttribute('aria-hidden', 'true');
     head.after(spacer);
   }
-  const delta = wantStuck ? Math.max(0, (expandedServerHeadHeight.get(card) || head.getBoundingClientRect().height)
-    - head.getBoundingClientRect().height) : 0;
-  spacer.style.height = `${layoutPxFromViewportRect(delta)}px`;
+  const loss = before - card.getBoundingClientRect().height;
+  spacer.style.height = `${layoutPxFromViewportRect(Math.max(0, loss))}px`;
 }
 
 const lastStuckServerHeadHeightByCard = new WeakMap();
@@ -4154,11 +4153,8 @@ function reconcileServerCards(entries) {
             Boolean(card.querySelector('.server-head.is-stuck')));
           replacement.querySelector('.server-location-strip')?.classList.toggle('is-visible',
             Boolean(card.querySelector('.server-location-strip.is-visible')));
-          if (expandedServerHeadHeight.has(card)) {
-            expandedServerHeadHeight.set(replacement, expandedServerHeadHeight.get(card));
-            const spacer = card.querySelector('.server-head-spacer');
-            if (spacer) replacement.querySelector('.server-head')?.after(spacer.cloneNode());
-          }
+          const spacer = card.querySelector('.server-head-spacer');
+          if (spacer) replacement.querySelector('.server-head')?.after(spacer.cloneNode());
           card.replaceWith(replacement);
         }
         card = replacement;

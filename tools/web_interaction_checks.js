@@ -352,7 +352,11 @@
     if (bottomHead) {
       reserveServerHeadSpace(bottomCard, bottomHead, false);
       const beforeCollapse = document.documentElement.scrollHeight;
+      const beforeCard = bottomCard.getBoundingClientRect().height;
       reserveServerHeadSpace(bottomCard, bottomHead, true);
+      window.__collapseGeometry = {beforeCollapse, afterCollapse: document.documentElement.scrollHeight,
+        beforeCard, afterCard: bottomCard.getBoundingClientRect().height,
+        spacer: bottomCard.querySelector('.server-head-spacer')?.style.height};
       assertions.sticky_header_preserves_document_height = Math.abs(document.documentElement.scrollHeight-beforeCollapse) <= 2;
       originalScrollTo.call(window, 0, document.documentElement.scrollHeight);
       const samples = [];
@@ -464,7 +468,7 @@
     namespaceFixture.remove();
     window.__interactionChecks = {ok: Object.values(assertions).every(Boolean), assertions,
       positions: {settledY, refreshY, settledTop, refreshedTop: refreshedCard.getBoundingClientRect().top,
-        anchorBeforeTop, anchorAfterTop: anchorAfter.getBoundingClientRect().top, bottom:window.__bottomDebug}, scrollCalls};
+        anchorBeforeTop, anchorAfterTop: anchorAfter.getBoundingClientRect().top, collapse:window.__collapseGeometry, bottom:window.__bottomDebug}, scrollCalls};
   } catch (error) {
     window.__interactionChecks = {ok: false, assertions, error: String(error)};
   } finally {
