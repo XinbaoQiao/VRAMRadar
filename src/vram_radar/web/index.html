@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#f8f9f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#111816" media="(prefers-color-scheme: dark)">
+  <title>显存雷达</title>
+  <link rel="icon" type="image/svg+xml" href="brand.svg">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <img src="brand.svg" width="38" height="38" alt="">
+        </span>
+        <div class="brand-lockup"><h1 class="brand-name">显存雷达</h1><div class="brand-en">VRAM RADAR</div></div>
+      </div>
+      <div class="title-actions">
+        <button id="monitoring-toggle" class="button monitoring-toggle" type="button" hidden aria-pressed="false"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="9"></circle><path d="M10 9v6M14 9v6"></path></svg><span>暂停监控</span></button>
+        <span id="refresh-clock" class="refresh-clock" role="status" hidden><i aria-hidden="true"></i><span>正在初始化</span></span>
+        <button id="refresh-button" class="button" type="button" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v5h5"></path><path d="M4 13a8 8 0 0 0 14.9 3M20 20v-5h-5"></path></svg><span>立即刷新</span></button>
+        <button id="task-alert-indicator" class="button task-alert-indicator" type="button" aria-label="打开通知中心" aria-expanded="false" aria-controls="notification-center"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path><path d="M10 21h4"></path></svg><span id="task-alert-count" hidden>0</span></button>
+        <button id="settings-button" class="button settings-button" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 7h10M18 7h2M14 4v6"></path><path d="M4 17h2M10 17h10M8 14v6"></path></svg><span>设置</span></button>
+      </div>
+      <section id="notification-center" class="notification-center" role="dialog" aria-labelledby="notification-center-title" hidden>
+        <header><div><h2 id="notification-center-title">通知中心</h2><p>任务完成、版本更新与 GPU 可用消息</p></div><div class="notification-actions"><button id="mark-notifications-read" class="button compact-button" type="button">全部已读</button><button id="clear-notifications" class="button compact-button" type="button">清空通知</button></div></header>
+        <div id="notification-list" class="notification-list" aria-live="polite"><div class="notification-empty">暂无通知</div></div>
+      </section>
+    </header>
+
+    <main>
+      <section id="global-notice" class="global-notice" aria-live="polite" hidden></section>
+      <section id="update-notice" class="update-notice" aria-live="polite" hidden></section>
+      <section id="first-run-home" class="first-run-home" aria-labelledby="first-run-title" hidden>
+        <div class="first-run-radar" aria-hidden="true"><img src="brand.svg" width="88" height="88" alt=""></div>
+        <div class="eyebrow">欢迎使用显存雷达</div>
+        <h2 id="first-run-title">先添加一台 GPU 服务器</h2>
+        <p>自动查找本机 SSH 配置，确认连接方式后开始监控。</p>
+        <div class="first-run-benefits" aria-label="首次配置说明">
+          <span><strong>1</strong>自动发现</span><span><strong>2</strong>检查登录方式</span><span><strong>3</strong>保存并开始监控</span>
+        </div>
+        <button id="start-onboarding" class="button primary first-run-action" type="button">开始配置</button>
+        <small>若尚无 SSH 配置，可在向导中查看 Windows 与 macOS 说明。</small>
+      </section>
+
+      <div id="dashboard-content" hidden>
+        <section class="dashboard-intro" aria-labelledby="dashboard-title">
+          <div class="indexed-heading">
+            <div><h2 id="dashboard-title">GPU 资源总览</h2><p>可用显存、卡型与任务状态</p></div>
+          </div>
+          <button id="favorites-summary-strip" class="favorites-summary-strip" type="button" hidden aria-pressed="false"></button>
+        </section>
+        <section id="summary" class="summary" aria-label="GPU 概览"></section>
+        <details class="match-panel">
+          <summary class="match-summary">
+            <span class="match-symbol" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="7"></circle><circle cx="12" cy="12" r="2"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3"></path></svg></span>
+            <span class="match-copy"><strong>帮我找一台可用 GPU</strong><span>按卡数、单卡空闲显存、卡型与分区筛选</span></span>
+            <span class="summary-action"><span class="when-closed">填写需求</span><span class="when-open">收起</span></span>
+          </summary>
+          <div class="match-body">
+            <div id="saved-view-chips" class="saved-view-chips" aria-label="已保存的资源筛选" hidden></div>
+            <div class="matcher-fields">
+              <label><span>GPU 数量</span><input id="required-gpu-count" type="number" min="1" max="10000" step="1" value="1"></label>
+              <label><span>单卡最低空闲显存</span><div class="input-unit"><input id="required-memory" type="number" min="0" max="1000" step="1" value="0"><span>GiB</span></div></label>
+              <label><span>卡型（可选）</span><input id="preferred-gpu" placeholder="例如 4090、A100"></label>
+            </div>
+            <details class="matcher-more">
+              <summary><span><strong>更多条件</strong><small>分区、同节点与结果数量</small></span><span class="summary-action"><span class="when-closed">展开</span><span class="when-open">收起</span></span></summary>
+              <div class="matcher-more-body">
+                <label><span>分区（可选）</span><input id="preferred-partition" placeholder="例如 gpu-large"></label>
+                <label><span>显示结果</span><select id="recommendation-limit"><option value="3">前 3 个</option><option value="5" selected>前 5 个</option><option value="10">前 10 个</option></select></label>
+                <label class="check-label same-node"><input id="require-same-node" type="checkbox" checked><span>多张 GPU 必须在同一节点</span></label>
+              </div>
+            </details>
+            <div class="match-actions">
+              <button id="recommend-button" class="button primary" type="button">查找可用资源</button>
+              <label class="watch-toggle"><input id="resource-watch-enabled" type="checkbox"><span>本次运行有资源时提醒我</span></label>
+              <span id="resource-watch-status" class="resource-watch-status" role="status"></span>
+            </div>
+            <details class="saved-view-editor">
+              <summary><span><strong>保存这组条件</strong><small>下次一键恢复</small></span><span class="summary-action"><span class="when-closed">保存</span><span class="when-open">收起</span></span></summary>
+              <div class="saved-view-editor-body"><input id="saved-view-name" maxlength="40" placeholder="例如 8×H100"><button id="save-view-button" class="button" type="button">保存视图</button></div>
+            </details>
+            <div id="recommendation" class="recommendation" aria-live="polite" hidden></div>
+          </div>
+        </details>
+        <section class="servers-area" aria-labelledby="servers-title">
+          <header class="content-heading">
+            <div class="indexed-heading"><div><h2 id="servers-title">服务器状态</h2><p>展开查看 GPU、进程和任务</p></div></div>
+            <div class="content-heading-actions">
+              <span id="server-list-meta" class="section-meta" role="status">正在读取</span>
+              <div class="disclosure-tools" aria-label="服务器内容显示方式">
+                <button id="collapse-dashboard" class="button compact-button" type="button"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 3v6H3M15 3v6h6M9 21v-6H3M15 21v-6h6"></path></svg><span>一键收起</span></button>
+              </div>
+            </div>
+          </header>
+          <div id="server-list" class="server-list"></div>
+          <div id="server-list-pager" class="server-list-pager" hidden><span id="server-list-page-status"></span><button id="server-list-previous-page" class="button" type="button">上一页</button><button id="server-list-next-page" class="button" type="button">下一页</button></div>
+        </section>
+      </div>
+    </main>
+
+    <nav id="server-navigator" class="server-navigator" data-side="right" aria-label="服务器快速导航" hidden>
+      <div class="server-navigator-panel">
+        <header class="server-navigator-head">
+          <button id="server-navigator-drag" class="server-navigator-drag" type="button" aria-label="服务器目录在右侧；拖动或按回车移至左侧" title="拖动到左侧或右侧">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="9" cy="7" r="1"></circle><circle cx="15" cy="7" r="1"></circle><circle cx="9" cy="12" r="1"></circle><circle cx="15" cy="12" r="1"></circle><circle cx="9" cy="17" r="1"></circle><circle cx="15" cy="17" r="1"></circle></svg>
+          </button>
+          <strong>服务器</strong>
+          <span id="server-navigator-count" class="server-navigator-count"></span>
+        </header>
+        <div class="server-navigator-controls">
+          <label class="server-navigator-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="10.5" cy="10.5" r="5.5"></circle><path d="m15 15 4.5 4.5"></path></svg>
+            <input id="server-navigator-search" type="search" placeholder="名称、卡型、分区" autocomplete="off" aria-label="搜索服务器">
+          </label>
+          <div class="server-navigator-filters" role="group" aria-label="筛选服务器">
+            <button type="button" data-server-navigator-filter="all" aria-pressed="true">全部</button>
+            <button type="button" data-server-navigator-filter="available" aria-pressed="false">空闲</button>
+            <button type="button" data-server-navigator-filter="tasks" aria-pressed="false">任务</button>
+            <button type="button" data-server-navigator-filter="issues" aria-pressed="false">异常</button>
+            <button type="button" data-server-navigator-filter="favorites" aria-pressed="false">收藏</button>
+            <button type="button" data-server-navigator-filter="watches" aria-pressed="false">关注</button>
+          </div>
+        </div>
+        <div id="server-navigator-list" class="server-navigator-list"></div>
+        <div id="server-navigator-empty" class="server-navigator-empty" hidden>没有匹配的服务器</div>
+        <footer class="server-navigator-footer">
+          <button id="previous-server" type="button" title="上一台服务器" aria-label="上一台服务器"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m14 7-5 5 5 5"></path></svg><span>上一台</span></button>
+          <span id="server-navigator-position" class="server-navigator-position" aria-label="当前筛选位置">—</span>
+          <button id="next-server" type="button" title="下一台服务器" aria-label="下一台服务器"><span>下一台</span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m10 7 5 5-5 5"></path></svg></button>
+        </footer>
+        <span id="server-navigator-status" class="sr-only" role="status" aria-live="polite"></span>
+        <span class="navigator-resize-handle" data-resize="w" aria-hidden="true"></span>
+        <span class="navigator-resize-handle" data-resize="e" aria-hidden="true"></span>
+        <span class="navigator-resize-handle" data-resize="s" aria-hidden="true"></span>
+        <span class="navigator-resize-handle" data-resize="sw" aria-hidden="true"></span>
+        <span class="navigator-resize-handle" data-resize="se" aria-hidden="true"></span>
+      </div>
+    </nav>
+  </div>
+
+  <dialog id="settings-dialog">
+    <form id="settings-form" method="dialog">
+      <header class="dialog-header">
+        <div><div id="dialog-kicker" class="dialog-kicker"></div><h2 id="dialog-title">设置</h2><p id="dialog-description">按左侧分类管理服务器与界面。</p></div>
+        <div class="dialog-header-actions">
+          <div id="settings-disclosure-tools" class="disclosure-tools" aria-label="设置内容显示方式" hidden>
+            <button id="collapse-settings" class="button compact-button" type="button">一键收起</button>
+          </div>
+          <button id="close-settings" class="button icon-button" type="button" aria-label="关闭设置"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12"></path><path d="m18 6-12 12"></path></svg></button>
+        </div>
+      </header>
+      <div class="dialog-content">
+        <ol id="onboarding-progress" class="onboarding-progress" aria-label="首次配置进度" hidden>
+          <li data-onboarding-marker="1"><span>1</span><div><strong>了解用途</strong><small>了解应用的功能</small></div></li>
+          <li data-onboarding-marker="2"><span>2</span><div><strong>发现服务器</strong><small>自动查找或打开教程</small></div></li>
+          <li data-onboarding-marker="3"><span>3</span><div><strong>检查并完成</strong><small>确认连接与登录方式</small></div></li>
+        </ol>
+        <section id="onboarding-welcome" class="onboarding-welcome" hidden>
+          <div class="onboarding-symbol" aria-hidden="true"><img src="brand.svg" width="88" height="88" alt=""></div>
+          <div class="eyebrow">约 1 分钟完成</div>
+          <h3>集中查看每台服务器的 GPU 状态</h3>
+          <p>集中查看 GPU 显存、进程和 Slurm 任务。</p>
+          <div class="onboarding-points">
+            <article><strong>可用显存</strong><span>先看容量与卡型</span></article>
+            <article><strong>任务详情</strong><span>再展开进程和 Slurm</span></article>
+            <article><strong>本机配置</strong><span>密码保存在系统凭据库</span></article>
+          </div>
+        </section>
+                <div id="profile-settings" class="settings-layout" aria-label="本机偏好">
+          <div class="settings-rail">
+          <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
+            <button type="button" class="settings-nav-item" data-settings-pane="servers" aria-current="page">服务器</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="appearance">显示与语言</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="notifications">通知</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="extensions">扩展功能</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="cache">缓存清理</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="updates">应用更新</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="migrate">配置迁移</button>
+            <button type="button" class="settings-nav-item" data-settings-pane="diagnostics">诊断与日志</button>
+          </nav>
+          </div>
+          <div class="settings-panes">
+            <section id="settings-pane-appearance" class="settings-pane" data-settings-pane="appearance" hidden aria-labelledby="settings-appearance-title">
+              <header class="settings-pane-head">
+                <h3 id="settings-appearance-title">显示与语言</h3>
+                <p>应用名称、语言与窗口行为</p>
+              </header>
+              <div class="settings-form-grid">
+                <label class="settings-field"><span>配置名称</span><input id="profile-name" required maxlength="80"></label>
+                <label class="settings-field"><span>界面语言</span><select id="ui-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label>
+                <label class="settings-field"><span>刷新间隔 (秒)</span><input id="refresh-seconds" type="number" min="5" max="300" required></label>
+                <label class="settings-field"><span>关闭窗口时</span><select id="close-behavior"><option value="tray">收起到通知区域</option><option value="exit">直接退出应用</option></select></label>
+                <div class="settings-field settings-zoom-field">
+                  <span>界面缩放</span>
+                  <div class="settings-zoom-controls" role="group" aria-label="界面缩放">
+                    <button type="button" id="ui-zoom-out" class="button compact-button" aria-label="缩小界面">−</button>
+                    <span id="ui-zoom-value" class="settings-zoom-value">100%</span>
+                    <button type="button" id="ui-zoom-in" class="button compact-button" aria-label="放大界面">+</button>
+                    <button type="button" id="ui-zoom-reset" class="button compact-button">重置</button>
+                  </div>
+                  <small class="editor-help">也可使用 Ctrl + / Ctrl − / Ctrl 0，或 Ctrl + 滚轮</small>
+                </div>
+              </div>
+            </section>
+
+            <section id="settings-pane-notifications" class="settings-pane" data-settings-pane="notifications" aria-labelledby="settings-notifications-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="settings-notifications-title">通知</h3>
+                <p>GPU 空闲与任务结束提醒</p>
+              </header>
+              <div class="settings-pref-list">
+                <div class="favorite-alert-setting">
+                  <label class="settings-pref check-label"><input id="favorite-alert-enabled" type="checkbox"><span class="settings-pref-text"><strong>收藏 GPU 空闲提醒</strong><small>整卡空闲或达到显存阈值时</small></span></label>
+                  <label class="settings-field settings-field-follow"><span>最低空闲显存 (GiB)</span><input id="favorite-alert-min-memory" type="number" min="0" max="1000" step="0.5" placeholder="留空则仅提醒整卡空闲"></label>
+                </div>
+                <div class="task-completion-setting">
+                  <label class="settings-pref check-label"><input id="task-completion-alert-enabled" type="checkbox"><span class="settings-pref-text"><strong>本人任务结束提醒</strong><small>默认关注本人任务</small></span></label>
+                </div>
+              </div>
+            </section>
+
+            <section id="settings-pane-cache" class="settings-pane" data-settings-pane="cache" aria-labelledby="settings-cache-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="settings-cache-title">缓存清理</h3>
+                <p>清理过期缓存，保留服务器与凭据</p>
+              </header>
+              <div class="settings-pref-list cache-cleanup-setting">
+                <label class="settings-pref check-label"><input id="cache-cleanup-enabled" type="checkbox" checked><span class="settings-pref-text"><strong>定期清理缓存</strong><small>不删除服务器与凭据</small></span></label>
+                <label class="settings-field settings-field-follow"><span>清理间隔</span><select id="cache-cleanup-interval">
+                  <option value="6">每 6 小时</option>
+                  <option value="12">每 12 小时</option>
+                  <option value="24" selected>每天</option>
+                  <option value="48">每 2 天</option>
+                  <option value="168">每周</option>
+                </select></label>
+                <div class="settings-pref settings-pref-action cache-cleanup-actions update-settings-row">
+                  <div class="settings-pref-text"><strong>立即清理</strong><small id="cache-cleanup-status">手动清理一次</small></div>
+                  <button id="run-cache-cleanup" class="button" type="button">立即清理</button>
+                </div>
+              </div>
+            </section>
+
+            <section id="settings-pane-updates" class="settings-pane" data-settings-pane="updates" aria-labelledby="settings-updates-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="settings-updates-title">应用更新</h3>
+                <p>检查官方新版本</p>
+              </header>
+              <div class="settings-pref settings-pref-action update-settings-row">
+                <div class="settings-pref-text"><strong>检查更新</strong><small id="update-check-status">新版本进入通知中心</small></div>
+                <button id="check-for-updates" class="button" type="button">检查更新</button>
+              </div>
+            </section>
+                        <section id="settings-pane-migrate" class="settings-pane settings-pane-migrate" data-settings-pane="migrate" aria-labelledby="settings-migrate-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="settings-migrate-title">配置迁移</h3>
+                <p>在这台电脑复制，到新电脑粘贴导入</p>
+              </header>
+              <div id="migrate-panel" class="migrate-panel-body migrate-simple">
+                <div class="migrate-hero">
+                  <div id="migrate-qr-wrap" class="migrate-qr-wrap" hidden>
+                    <div class="migrate-qr-frame">
+                      <canvas id="migrate-qr-canvas" width="304" height="304" aria-label="配置二维码"></canvas>
+                    </div>
+                  </div>
+                  <div id="migrate-export-status" class="migrate-status" role="status" aria-live="polite" hidden></div>
+                  <p id="migrate-summary" class="migrate-summary">正在准备…</p>
+                  <button id="migrate-copy-image" class="button primary migrate-primary" type="button">复制二维码</button>
+                  <p class="migrate-aside-hint">新电脑上：粘贴二维码，或选择图片</p>
+                  <div class="migrate-import-row migrate-actions migrate-actions-import">
+                    <button id="migrate-paste-image" class="button" type="button">粘贴二维码</button>
+                    <label class="button migrate-file-button"><input id="migrate-import-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/*,.vramradar-migrate,.json,application/json,text/plain" hidden><span>选择图片或文件</span></label>
+                  </div>
+                </div>
+
+                <div id="migrate-import-preview" class="migrate-import-preview" hidden></div>
+                <div class="migrate-import-mode" id="migrate-import-mode-wrap" hidden>
+                  <label class="settings-pref check-label migrate-check"><input id="migrate-mode-overwrite" type="radio" name="migrate-import-mode" value="overwrite" checked><span class="settings-pref-text"><strong>替换</strong><small>替换本机配置</small></span></label>
+                  <label class="settings-pref check-label migrate-check"><input id="migrate-mode-merge" type="radio" name="migrate-import-mode" value="merge"><span class="settings-pref-text"><strong>合并</strong><small>保留现有服务器，同名用导入的</small></span></label>
+                  <label class="settings-pref check-label migrate-check"><input id="migrate-apply-prefs" type="checkbox" checked><span class="settings-pref-text"><strong>应用偏好设置</strong><small>语言、刷新、通知等</small></span></label>
+                </div>
+                <label id="migrate-import-pass-wrap" class="settings-field migrate-field migrate-import-pass" hidden>
+                  <span>保护密码</span>
+                  <input id="migrate-import-passphrase" type="password" autocomplete="current-password" spellcheck="false" placeholder="导出时设置的保护密码">
+                </label>
+                <div class="migrate-actions migrate-actions-confirm">
+                  <button id="migrate-import-confirm" class="button primary" type="button" hidden>确认导入</button>
+                </div>
+                <div id="migrate-import-status" class="migrate-status" role="status" aria-live="polite" hidden></div>
+                <div id="migrate-import-check" class="migrate-import-check" hidden></div>
+
+                <details class="migrate-more">
+                  <summary>更多选项</summary>
+                  <div class="migrate-more-body">
+                    <div class="migrate-more-actions migrate-actions">
+                      <button id="migrate-save-image" class="button" type="button">保存图片</button>
+                      <button id="migrate-export-file" class="button" type="button" hidden>导出文件</button>
+                    </div>
+
+                    <div class="migrate-select-block">
+                      <div class="migrate-select-head">
+                        <strong>选择要带走的内容</strong>
+                        <div class="migrate-select-actions">
+                          <button id="migrate-select-all" class="button ghost" type="button">全选</button>
+                          <button id="migrate-select-none" class="button ghost" type="button">全不选</button>
+                        </div>
+                      </div>
+                      <label class="settings-pref check-label migrate-check">
+                        <input id="migrate-include-prefs" type="checkbox" checked>
+                        <span class="settings-pref-text">
+                          <strong>偏好设置</strong>
+                          <small>语言、刷新、通知等</small>
+                        </span>
+                      </label>
+                      <div id="migrate-server-list" class="migrate-server-list" role="group" aria-label="要带走的服务器列表"></div>
+                    </div>
+
+                    <div class="migrate-options">
+                      <label class="settings-pref check-label migrate-check">
+                        <input id="migrate-include-secrets" type="checkbox">
+                        <span class="settings-pref-text">
+                          <strong>带走登录密码</strong>
+                          <small>需设保护密码，请勿外传</small>
+                        </span>
+                      </label>
+                      <div id="migrate-passphrase-fields" class="migrate-passphrase-fields" hidden>
+                        <div class="migrate-passphrase-grid">
+                          <label class="settings-field migrate-field">
+                            <span>保护密码（至少 8 位）</span>
+                            <input id="migrate-passphrase" type="password" autocomplete="new-password" spellcheck="false">
+                          </label>
+                          <label class="settings-field migrate-field">
+                            <span>再输入一次</span>
+                            <input id="migrate-passphrase-confirm" type="password" autocomplete="new-password" spellcheck="false">
+                          </label>
+                        </div>
+                        <label class="settings-field migrate-field">
+                          <span>有效期</span>
+                          <select id="migrate-ttl">
+                            <option value="900">15 分钟</option>
+                            <option value="1800" selected>30 分钟</option>
+                            <option value="3600">1 小时</option>
+                            <option value="14400">4 小时</option>
+                          </select>
+                        </label>
+                        <label class="settings-pref check-label migrate-check migrate-check-nested">
+                          <input id="migrate-include-keys" type="checkbox">
+                          <span class="settings-pref-text">
+                            <strong>带走登录密钥</strong>
+                            <small>太大时请改存为文件</small>
+                          </span>
+                        </label>
+                        <p class="migrate-secret-warn">含密码时仅在可信设备上使用，请尽快导入，过期即失效。</p>
+                      </div>
+                    </div>
+
+                    <div class="migrate-advanced-lan">
+                      <strong class="migrate-advanced-label">同一 Wi‑Fi 内传送</strong>
+                      <button id="migrate-lan-start" class="button" type="button">开始传送</button>
+                      <div id="migrate-lan-status" class="migrate-lan-status" hidden></div>
+                      <label class="settings-field migrate-field">
+                        <span>接收链接</span>
+                        <div class="migrate-lan-fetch-row">
+                          <input id="migrate-lan-url" type="text" spellcheck="false" placeholder="http://192.168.x.x:port/m/…">
+                          <button id="migrate-lan-fetch" class="button" type="button">接收</button>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+                </details>
+
+                <p id="migrate-privacy" class="migrate-privacy">默认带走全部偏好和服务器，不含密码</p>
+              </div>
+            </section>
+
+
+
+<section id="settings-pane-diagnostics" class="settings-pane" data-settings-pane="diagnostics" aria-labelledby="settings-diagnostics-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="settings-diagnostics-title">诊断与日志</h3>
+                <p>排查连接问题，复制时隐藏敏感信息</p>
+              </header>
+              <div class="settings-inline-actions local-tools-actions">
+                <button id="copy-diagnostics" class="button" type="button">复制诊断</button>
+                <button id="open-logs-directory" class="button" type="button">打开日志</button>
+              </div>
+            </section>
+
+            <section id="extensions-settings" class="settings-pane" data-settings-pane="extensions" aria-labelledby="extensions-title" hidden>
+              <header class="settings-pane-head">
+                <h3 id="extensions-title">扩展功能</h3>
+                <p>可选附加功能</p>
+              </header>
+              <div class="quota-extension-body">
+                <div class="quota-extension-row">
+                  <label class="settings-pref check-label"><input id="quota-usage-enabled" type="checkbox"><span class="settings-pref-text"><strong>额度监控</strong><small>在任务栏显示本机 AI 应用额度</small></span></label>
+                </div>
+                <p id="quota-usage-status" role="status" aria-live="polite"></p>
+              </div>
+            </section>
+
+            <section id="settings-pane-servers" class="settings-pane settings-pane-servers" data-settings-pane="servers" aria-labelledby="settings-servers-title">
+              <header class="settings-pane-head">
+                <h3 id="settings-servers-title">服务器</h3>
+                <p>导入与管理服务器</p>
+              </header>
+<details id="import-panel" class="import-panel settings-group">
+          <summary class="settings-section-heading import-intro">
+            <div><h3>服务器发现与导入</h3><p>从本机 SSH 配置导入</p></div>
+            <span class="summary-action"><span class="when-closed">展开</span><span class="when-open">收起</span></span>
+          </summary>
+          <div class="settings-group-body import-panel-body">
+          <ol class="import-steps" aria-label="服务器导入步骤">
+            <li><span>1</span><div><strong>自动发现</strong><small>扫描本机 SSH 配置，不连接</small></div></li>
+            <li><span>2</span><div><strong>检查连接信息</strong><small>确认名称与登录方式</small></div></li>
+            <li><span>3</span><div><strong>保存并查看</strong><small>密码可选，存于系统凭据库</small></div></li>
+          </ol>
+          <label><span>SSH 配置文件路径</span><input id="server-config-path" placeholder="servers.toml 或 ~/.ssh/config"></label>
+          <div class="import-actions">
+            <label class="check-label"><input id="auto-sync-servers" type="checkbox"><span>启动时自动同步</span></label>
+            <button id="discover-server-config" class="button" type="button">自动发现并导入</button>
+            <button id="import-server-config" class="button primary" type="button">导入并替换列表</button>
+          </div>
+          <div id="import-status" class="import-status" aria-live="polite" hidden></div>
+          <div class="import-privacy">仅本机读取配置；不连接服务器，不读取私钥、密码或 <code>known_hosts</code>。</div>
+          <details class="import-help">
+            <summary><span><strong>自动检测不到？</strong><small>Windows / macOS 教程；命令可复制</small></span><span class="summary-action"><span class="when-closed">展开教程</span><span class="when-open">收起</span></span></summary>
+            <div class="import-help-body">
+              <div class="guide-callout"><strong>先确认要找的文件</strong><p>SSH 配置多为无扩展名的 <code>config</code> 文件。<code>ssh gpu-lab</code> 中的 <code>gpu-lab</code> 即导入别名。</p></div>
+
+              <details class="platform-guide" open data-default-open>
+                <summary><span><strong>Windows 教程</strong><small>Windows 自带命令窗口</small></span><span class="summary-action"><span class="when-closed">查看步骤</span><span class="when-open">收起</span></span></summary>
+                <div class="platform-guide-body">
+                  <div class="guide-launcher"><div><strong>先打开 PowerShell</strong><p>右侧打开，或按 Windows 键搜索 <b>PowerShell</b>。仅打开窗口，不执行命令。</p></div><button class="button primary open-setup-terminal" type="button" data-platform="windows">一键打开 PowerShell</button></div>
+                  <section class="guide-step"><span class="guide-step-number">1</span><div><h4>查找 OpenSSH 读取的配置文件</h4><p>复制命令到 PowerShell 并回车。<code>Reading configuration data</code> 后即为路径。不连接服务器；含 <code>Match exec</code> 时仍可能运行本地判断。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="windows-find-config" aria-label="复制 Windows 查找 SSH 配置命令">复制</button><pre><code id="windows-find-config">ssh -G -v any-host-name 2&gt;&amp;1 | Select-String "Reading configuration data"</code></pre></div></div></section>
+                  <section class="guide-step"><span class="guide-step-number">2</span><div><h4>查看常用目录</h4><p>若未显示路径，检查 <code>%USERPROFILE%\.ssh\config</code> 或 <code>%HOME%\.ssh\config</code>。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="windows-list-ssh" aria-label="复制 Windows 查看 SSH 目录命令">复制</button><pre><code id="windows-list-ssh">Get-ChildItem -Force "$HOME\.ssh"</code></pre></div></div></section>
+                  <details class="guide-more"><summary>没有 config？创建并打开</summary><div class="guide-more-body"><p>确保 <code>.ssh</code> 存在并用记事本打开；已有文件不会清空。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="windows-open-config" aria-label="复制 Windows 创建 SSH 配置命令">复制</button><pre><code id="windows-open-config">New-Item -ItemType Directory -Force "$HOME\.ssh" | Out-Null; notepad "$HOME\.ssh\config"</code></pre></div></div></details>
+                </div>
+              </details>
+
+              <details class="platform-guide">
+                <summary><span><strong>macOS 教程</strong><small>macOS 自带命令窗口</small></span><span class="summary-action"><span class="when-closed">查看步骤</span><span class="when-open">收起</span></span></summary>
+                <div class="platform-guide-body">
+                  <div class="guide-launcher"><div><strong>先打开“终端”</strong><p>右侧打开，或按 Command + 空格搜索“终端”。仅打开窗口，不执行命令。</p></div><button class="button primary open-setup-terminal" type="button" data-platform="macos">一键打开终端</button></div>
+                  <section class="guide-step"><span class="guide-step-number">1</span><div><h4>查找 OpenSSH 读取的配置文件</h4><p>复制命令到终端并回车。<code>Reading configuration data</code> 后即为路径。不连接服务器；含 <code>Match exec</code> 时仍可能运行本地判断。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="macos-find-config" aria-label="复制 macOS 查找 SSH 配置命令">复制</button><pre><code id="macos-find-config">ssh -G -v any-host-name 2&gt;&amp;1 | grep "Reading configuration data"</code></pre></div></div></section>
+                  <section class="guide-step"><span class="guide-step-number">2</span><div><h4>查看常用目录</h4><p>常见路径：<code>~/.ssh/config</code>；也可能是 <code>~/.config/ssh/config</code> 或 Colima / OrbStack。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="macos-list-ssh" aria-label="复制 macOS 查看 SSH 目录命令">复制</button><pre><code id="macos-list-ssh">ls -la ~/.ssh</code></pre></div></div></section>
+                  <details class="guide-more"><summary>没有 config？创建并打开</summary><div class="guide-more-body"><p>创建目录与文件、设置权限，并用文本编辑器打开。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="macos-open-config" aria-label="复制 macOS 创建 SSH 配置命令">复制</button><pre><code id="macos-open-config">mkdir -p ~/.ssh &amp;&amp; touch ~/.ssh/config &amp;&amp; chmod 600 ~/.ssh/config &amp;&amp; open -e ~/.ssh/config</code></pre></div></div></details>
+                </div>
+              </details>
+
+              <details class="guide-more">
+                <summary>查看最小配置示例</summary>
+                <div class="guide-more-body"><p>替换为你的地址与用户名。<code>gpu-lab</code> 为终端与本应用中的别名。</p><div class="command-box"><button class="copy-command" type="button" data-copy-target="ssh-config-example" aria-label="复制 SSH 配置示例">复制</button><pre><code id="ssh-config-example">Host gpu-lab
+    HostName gpu.example.org
+    User researcher</code></pre></div></div>
+              </details>
+
+              <details class="guide-more">
+                <summary>使用 VS Code / Cursor Remote-SSH？</summary>
+                <div class="guide-more-body"><p>在编辑器设置中搜索 <code>Remote.SSH: Config File</code> 或 <code>remote.SSH.configFile</code>，将完整路径粘贴到上方并导入。</p><p>PuTTY Session 与 WSL 中的 <code>~/.ssh/config</code> 不可直接使用。请先复制到当前系统可读的 OpenSSH config。</p></div>
+              </details>
+
+              <div class="guide-finish"><strong>找到路径后</strong><ol><li>粘贴完整路径到上方。</li><li>点击“导入并替换列表”。</li><li>确认类型与登录方式后保存。</li></ol></div>
+            </div>
+          </details>
+          </div>
+        </details>
+
+        <div id="server-settings-heading" class="section-heading">
+          <div class="server-settings-heading-copy">
+            <h3>已添加的服务器</h3>
+            <p id="server-order-instructions">拖动调整顺序</p>
+          </div>
+          <div class="server-settings-heading-actions">
+            <div id="server-heading-normal-actions" class="server-heading-normal-actions">
+              <button id="server-multi-select-toggle" class="button compact-button" type="button" aria-pressed="false">多选整理</button>
+              <button id="add-server" class="button" type="button">添加服务器</button>
+            </div>
+            <div id="server-multi-select-bar" class="server-multi-select-bar" hidden>
+              <span id="server-multi-select-status" class="server-multi-select-status" role="status" aria-live="polite">未选择</span>
+              <span class="server-multi-select-actions">
+                <span class="server-multi-select-group">
+                  <button id="server-select-all" class="button compact-button" type="button">全选</button>
+                  <button id="server-select-none" class="button compact-button" type="button">全不选</button>
+                </span>
+                <span class="server-multi-select-group">
+                  <button id="server-batch-pause" class="button compact-button" type="button">暂停监控</button>
+                  <button id="server-batch-resume" class="button compact-button" type="button">恢复监控</button>
+                </span>
+                <span class="server-multi-select-group server-multi-select-group--end">
+                  <button id="server-batch-remove" class="button danger compact-button" type="button">移除所选</button>
+                  <button id="server-multi-select-done" class="button primary compact-button" type="button">完成整理</button>
+                </span>
+              </span>
+            </div>
+          </div>
+        </div>
+        <div id="server-editor-toolbar" class="server-editor-toolbar" hidden>
+          <label class="server-editor-search"><span class="sr-only">搜索已添加的服务器</span><input id="server-editor-search" type="search" placeholder="搜索名称、别名、地址或账号" autocomplete="off"></label>
+          <span id="server-editor-page-status" class="server-editor-page-status" aria-live="polite"></span>
+          <span class="server-editor-page-actions"><button id="server-editor-previous-page" class="button compact-button" type="button">上一页</button><button id="server-editor-next-page" class="button compact-button" type="button">下一页</button></span>
+        </div>
+        <div id="server-editor-list" class="server-editor-list"></div>
+        <div id="server-order-status" class="sr-only" role="status" aria-live="polite"></div>
+                    </section>
+          </div>
+        </div>
+
+        <div id="settings-error" class="form-error" role="alert" hidden></div>
+      </div>
+      <footer class="dialog-footer">
+        <button id="onboarding-later" class="button" type="button" hidden>稍后设置</button>
+        <span class="footer-spacer"></span>
+        <button id="cancel-settings" class="button" type="button">取消</button>
+        <button id="onboarding-back" class="button" type="button" hidden>上一步</button>
+        <button id="onboarding-next" class="button primary" type="button" hidden>下一步</button>
+        <button id="save-settings" class="button primary" type="submit">保存并验证</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="alias-choice-dialog" aria-labelledby="alias-choice-title">
+    <form id="alias-choice-form" method="dialog">
+      <header class="dialog-header">
+        <div>
+          <h2 id="alias-choice-title">发现可能重复的服务器</h2>
+          <p id="alias-choice-description">这些连接可能指向同一台服务器。每组可保留一个，也可全部保留。</p>
+        </div>
+        <div class="dialog-header-actions">
+          <button id="alias-choice-close" class="button icon-button" type="button" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12"></path><path d="m18 6-12 12"></path></svg></button>
+        </div>
+      </header>
+      <div id="alias-choice-content" class="dialog-content alias-choice-content"></div>
+      <footer class="dialog-footer">
+        <span class="footer-spacer"></span>
+        <button id="alias-choice-later" class="button" type="button">稍后决定</button>
+        <button id="alias-choice-confirm" class="button primary" type="button">确定</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="whats-new-dialog" aria-labelledby="whats-new-title">
+    <form id="whats-new-form" method="dialog">
+      <header class="dialog-header">
+        <div>
+          <div class="dialog-kicker" id="whats-new-kicker">版本更新</div>
+          <h2 id="whats-new-title">新功能</h2>
+          <p id="whats-new-description">VRAM Radar</p>
+        </div>
+        <div class="dialog-header-actions">
+          <button id="whats-new-close" class="button icon-button" type="button" aria-label="关闭"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 6 12 12"></path><path d="m18 6-12 12"></path></svg></button>
+        </div>
+      </header>
+      <div id="whats-new-content" class="dialog-content whats-new-content">
+        <ul id="whats-new-list" class="whats-new-list"></ul>
+      </div>
+      <footer class="dialog-footer">
+        <span class="footer-spacer"></span>
+        <button id="whats-new-confirm" class="button primary" type="button">知道了</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <template id="server-editor-template">
+    <details class="server-editor">
+      <summary class="server-editor-head">
+        <span class="server-editor-lead">
+          <label class="server-select-check" onclick="event.stopPropagation()">
+            <input type="checkbox" data-server-select>
+            <span class="sr-only">选择此服务器</span>
+          </label>
+          <span class="server-drag-handle" role="button" tabindex="0" draggable="true" title="拖动以调整服务器顺序" aria-label="拖动以调整服务器顺序" aria-describedby="server-order-instructions"><svg viewBox="0 0 16 20" aria-hidden="true" focusable="false"><circle cx="5" cy="4" r="1.25"></circle><circle cx="11" cy="4" r="1.25"></circle><circle cx="5" cy="10" r="1.25"></circle><circle cx="11" cy="10" r="1.25"></circle><circle cx="5" cy="16" r="1.25"></circle><circle cx="11" cy="16" r="1.25"></circle></svg></span>
+        </span>
+        <span class="server-editor-title"><span class="server-position" aria-hidden="true">01</span><span><strong data-server-editor-name>新服务器</strong><small>连接目标与监控类型</small></span></span>
+        <span class="summary-action"><span class="when-closed">编辑</span><span class="when-open">收起</span></span>
+      </summary>
+      <div class="server-editor-body">
+        <div class="server-editor-actions">
+          <button class="test-server-connection button" type="button">测试连接</button>
+          <button class="toggle-server-enabled button" type="button" aria-pressed="true">暂停监控</button>
+          <button class="remove-server button danger" type="button">移除</button>
+        </div>
+      <div class="field-grid server-primary-fields">
+        <label><span>显示名称</span><input data-field="display_name" required maxlength="80" placeholder="4090 实验服务器"></label>
+        <label><span>连接类型</span><select data-field="backend"><option value="auto">自动识别（推荐）</option><option value="direct_ssh">SSH 直连 / nvidia-smi</option><option value="slurm_ssh">Slurm / SSH</option><option value="sensecore_acp">云任务</option><option value="local">本地 GPU（NVIDIA / AMD / Intel）</option></select><small>保存后会自动识别；失败时可手动选择。</small></label>
+        <label><span>OpenSSH 别名（优先）</span><input data-field="ssh_alias" placeholder="gpu-lab"></label>
+        <label><span>主机地址</span><input data-field="host" placeholder="gpu.example.edu"></label>
+        <label data-acp-setting hidden><span>工作区</span><input data-field="acp_workspace" placeholder="workspace"></label>
+        <label data-acp-setting hidden><span>集群</span><input data-field="acp_cluster" placeholder="cluster"></label>
+        <label data-acp-setting hidden><span>可用区</span><input data-field="acp_zone" placeholder="cn-sh-01g"></label>
+        <label data-acp-setting hidden><span>sco 路径</span><input data-field="acp_sco_path" placeholder="sco"></label>
+        <label data-acp-setting hidden><span>配置名</span><input data-field="acp_profile" placeholder="default"></label>
+        <p class="editor-help" data-acp-setting hidden>本机已登录 sco 只读任务；无需 SSH 或密钥。</p>
+        <p class="editor-help primary-help">填写 SSH 别名或主机地址即可。导入的服务器会沿用原有 SSH 配置。</p>
+      </div>
+      <div class="connection-test-result" role="status" aria-live="polite" hidden></div>
+      <details class="server-editor-more">
+        <summary><span><strong>登录与高级设置</strong><small data-auth-overview>用户名、端口、密码、私钥和本地标识</small></span><span class="summary-action"><span class="when-closed">展开</span><span class="when-open">收起</span></span></summary>
+        <div class="server-editor-more-body">
+          <div class="field-grid">
+            <label><span>服务器 ID（仅本机）</span><input data-field="id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" placeholder="lab-4090"><small>用于保存配置和凭据引用，通常不需要修改。</small></label>
+            <label><span>端口</span><input data-field="port" type="number" min="1" max="65535" value="22"><small>直连主机始终使用；OpenSSH 别名仅在下方勾选后覆盖。</small></label>
+            <label class="check-label"><input data-field="port_override" type="checkbox"><span>覆盖 OpenSSH 配置中的端口</span></label>
+            <label><span>SSH 连接超时（秒）</span><input data-field="connect_timeout_seconds" type="number" min="3" max="60" step="1" required value="10"><small>范围 3–60 秒。使用中转时可适当延长，此值会覆盖 OpenSSH 的超时设置。</small></label>
+            <label><span>用户名</span><input data-field="username" placeholder="alice"></label>
+            <label><span>私钥路径（可选）</span><input data-field="identity_file" placeholder="选择或粘贴私钥路径"></label>
+            <label><span>OpenSSH 配置文件（可选）</span><input data-field="ssh_config_file" placeholder="~/.ssh/config"><small>导入时自动填写。文件移动或切换为直连后，可在这里修改或清除。</small></label>
+            <label class="password-field"><span>登录密码（可选）</span><input data-field="password" type="password" autocomplete="new-password" maxlength="4096" placeholder="留空则保持已有密码"><small data-password-status>未保存密码</small></label>
+            <label class="check-label clear-password"><input data-field="clear_password" type="checkbox"><span>删除已保存的登录密码</span></label>
+            <label data-slurm-environment hidden><span>Slurm 模块名（可选）</span><input data-field="slurm_module" maxlength="256" placeholder="slurm/23.11"><small>仅填写模块名；程序会安全调用 Environment Modules/Lmod。</small></label>
+            <label data-slurm-environment hidden><span>Slurm bin 目录（可选）</span><input data-field="slurm_bin_directory" maxlength="4096" placeholder="/software/slurm/bin"><small>填写绝对目录，不需要修改服务器全局环境。</small></label>
+            <label data-slurm-environment hidden><span>环境初始化脚本（可选）</span><input data-field="slurm_init_script" maxlength="4096" placeholder="/etc/profile.d/site-slurm.sh"><small>填写远端绝对路径；仅在这台服务器的监控连接中读取。</small></label>
+          </div>
+          <label class="server-command-setting">
+            <input data-field="show_other_user_commands" type="checkbox">
+            <span><strong>显示其他用户的任务与命令摘要</strong><small data-command-summary-help>SSH 直连：显示其他用户的 GPU 进程与经本地遮盖、限长的命令摘要。</small></span>
+          </label>
+          <p class="editor-help">优先使用 SSH 密钥。密钥尚未配置或被拒绝时，使用已保存的密码。首次连接前，请在终端核对并接受服务器的主机密钥。</p>
+        </div>
+      </details>
+      <details class="ssh-key-setup">
+        <summary><span><strong>一键配置 SSH 免密登录</strong><small data-key-setup-overview>安全生成或复用密钥，部署后自动验证</small></span><span class="summary-action"><span class="when-closed">开始</span><span class="when-open">收起</span></span></summary>
+        <div class="ssh-key-setup-body">
+          <p class="ssh-key-intro"><strong>SSH Key</strong> 用于服务器免密登录。配置完成后，后续连接通常无需再次输入密码。</p>
+          <ul class="ssh-key-safety">
+            <li>私钥始终留在本机；只把公钥写入当前账号的 <code>authorized_keys</code>。</li>
+            <li>远端只做非替换式追加；会检查重复项、文件类型、所有者和权限。</li>
+            <li>追加后若验证或本地保存失败，不会自动改写 <code>authorized_keys</code>；会保留匹配密钥并提示重试或精确手动移除。</li>
+          </ul>
+          <div class="key-mode-options" role="radiogroup" aria-label="SSH Key 来源">
+            <label><input type="radio" data-key-mode="existing" checked><span><strong>使用现有密钥</strong><small>推荐；不会修改本地密钥</small></span></label>
+            <label><input type="radio" data-key-mode="generate"><span><strong>生成专用密钥</strong><small>不覆盖现有密钥，保存在本机应用配置目录</small></span></label>
+          </div>
+          <div class="existing-key-fields field-grid">
+            <label><span>现有私钥路径</span><input data-key-field="private_key_path" placeholder="~/.ssh/id_ed25519"></label>
+            <label><span>对应公钥路径（可选）</span><input data-key-field="public_key_path" placeholder="~/.ssh/id_ed25519.pub"><small>私钥带口令时建议选择 .pub，并先加载 ssh-agent。</small></label>
+          </div>
+          <details class="ssh-key-notes">
+            <summary>关于生成专用密钥</summary>
+            <p>系统生成独立的 Ed25519 密钥，不覆盖 <code>~/.ssh</code> 中任何现有文件。为了后台自动连接，专用私钥不设置密钥口令，并依靠当前系统用户的文件权限保护；需要口令保护时请选择现有密钥并使用 ssh-agent。</p>
+          </details>
+          <div class="ssh-key-setup-actions">
+            <button class="configure-ssh-key button primary" type="button">配置并验证</button>
+            <span>先保存地址和用户名。密钥无法登录时，还需保存服务器密码。</span>
+          </div>
+          <div class="ssh-key-setup-result connection-test-result" role="status" aria-live="polite" hidden></div>
+        </div>
+      </details>
+      </div>
+    </details>
+  </template>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <!-- QR libs load on demand when opening migrate (ensureMigrateQrLibs). -->
+  <script src="localization.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
